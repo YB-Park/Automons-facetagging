@@ -2,6 +2,8 @@ import os
 from pathlib import Path
 import sys
 from tempfile import TemporaryDirectory
+from time import monotonic, sleep
+from types import SimpleNamespace
 
 
 def self_test():
@@ -41,8 +43,24 @@ def self_test():
             editor = Editor(root, store)
             try:
                 root.update()
-                if not editor.canvas.winfo_exists():
+                if not editor.canvas.winfo_exists() or editor.drop_target is None:
                     return 5
+                # Send Explorer-style file-list data through the packaged drop handler,
+                # then wait for the normal decoder and recognition worker to finish.
+                for suffix in (".jpg", ".jfif"):
+                    path = Path(temporary) / f"한글 사진 {{행사}}{suffix}"
+                    image.save(path, format="JPEG")
+                    data = root.tk.call("format", "%s", root.tk.call("list", str(path)))
+                    if editor.drop_target.receive(SimpleNamespace(data=data)) != "copy":
+                        return 6
+                    deadline = monotonic() + 8
+                    while monotonic() < deadline:
+                        root.update()
+                        if not editor.loading and editor.source == path:
+                            break
+                        sleep(0.02)
+                    if editor.source != path or editor.photo.size != image.size:
+                        return 7
             finally:
                 editor.close()
     return 0

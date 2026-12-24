@@ -1,10 +1,8 @@
 from concurrent.futures import Future
-import ctypes
-from ctypes import wintypes
 import os
 from pathlib import Path
-from struct import pack
 from tempfile import TemporaryDirectory
+from types import SimpleNamespace
 import tkinter as tk
 import unittest
 from unittest.mock import patch
@@ -14,7 +12,7 @@ from PIL import Image
 from automons.domain import Label
 from automons.store import Store
 from automons.ui import Editor, LocalPicker
-from automons.windows_drop import WM_DROPFILES
+from automons import __version__
 
 
 @unittest.skipUnless(os.name == "nt", "Windows GUI integration")
@@ -78,44 +76,32 @@ class WindowsEditorTests(unittest.TestCase):
                     root.destroy()
 
 
-    def test_native_explorer_drop_on_photo_canvas(self):
+    def test_registered_file_drop_opens_jpg_and_jfif(self):
         with TemporaryDirectory() as temporary:
             folder = Path(temporary)
-            photo = folder / "한글 사진.jfif"
-            Image.new("RGB", (100, 80)).save(photo, format="JPEG")
             store = Store(folder / "faces.sqlite3")
             root = tk.Tk()
+            editor = Editor(root, store)
             try:
-                editor = Editor(root, store)
                 root.update()
+                self.assertIn(f"v{__version__}", root.title())
                 self.assertIsNotNone(editor.drop_target)
-                data = pack("<IllII", 20, 0, 0, 0, 1) + (str(photo) + "\0\0").encode("utf-16-le")
-                kernel = ctypes.windll.kernel32
-                kernel.GlobalAlloc.argtypes = (wintypes.UINT, ctypes.c_size_t)
-                kernel.GlobalAlloc.restype = wintypes.HGLOBAL
-                kernel.GlobalLock.argtypes = (wintypes.HGLOBAL,)
-                kernel.GlobalLock.restype = ctypes.c_void_p
-                kernel.GlobalUnlock.argtypes = (wintypes.HGLOBAL,)
-                drop = kernel.GlobalAlloc(0x0042, len(data))
-                self.assertTrue(drop)
-                buffer = kernel.GlobalLock(drop)
-                self.assertTrue(buffer)
-                ctypes.memmove(buffer, data, len(data))
-                kernel.GlobalUnlock(drop)
-
-                send = ctypes.windll.user32.SendMessageW
-                send.argtypes = (wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM)
-                send.restype = wintypes.LPARAM
+                self.assertTrue(root.tk.call("package", "present", "tkdnd"))
+                types = root.tk.splitlist(root.tk.call("tkdnd::platform_specific_types", "DND_Files"))
+                self.assertIn("CF_HDROP", types)
+                self.assertTrue(editor.canvas.dnd_bind("<<Drop>>"))
                 with patch.object(editor, "open_path") as request:
-                    send(editor.canvas.winfo_id(), WM_DROPFILES, drop, 0)
-                    root.update()
-                    request.assert_called_once_with(photo)
+                    for extension in (".jpg", ".jfif"):
+                        photo = folder / f"한글 사진 {{행사}}{extension}"
+                        Image.new("RGB", (100, 80)).save(photo, format="JPEG")
+                        data = root.tk.call("format", "%s", root.tk.call("list", str(photo)))
+                        self.assertEqual(editor.drop_target.receive(SimpleNamespace(data=data)), "copy")
+                        request.assert_not_called()
+                        root.update()
+                        request.assert_called_once_with(photo)
+                        request.reset_mock()
             finally:
-                if "editor" in locals():
-                    editor.close()
-                else:
-                    store.db.close()
-                    root.destroy()
+                editor.close()
 
 
     def test_workspace_modes_and_drafts_at_small_sizes(self):

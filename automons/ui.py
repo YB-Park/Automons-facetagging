@@ -9,6 +9,7 @@ from tkinter import colorchooser, messagebox, simpledialog, ttk
 
 from PIL import Image, ImageDraw, ImageTk
 
+from . import __version__
 from .domain import History, Label, Snapshot, Stamp
 from .imaging import (PALETTE, clamp_position, compose_photo, draw_overlays, export_photo,
                       label_metrics, label_rect, layout_conflicts, open_photo,
@@ -202,9 +203,9 @@ class Editor:
         self.drop_target = None
         if os.name == "nt":
             try:
-                self.drop_target = WindowsFileDrop(root, self.canvas, self.open_dropped_photo)
-            except OSError as error:
-                self.status.set(f"{error} 사진 열기 버튼을 사용해 주세요.")
+                self.drop_target = WindowsFileDrop(root, (root, self.start_page, self.canvas), self.open_dropped_photo)
+            except (ImportError, OSError, RuntimeError, tk.TclError):
+                self.status.set("끌어놓기를 시작하지 못했습니다. 사진 열기 버튼을 사용해 주세요.")
         for variable in (self.preview, self.save_lines, self.stamp_on,
                          self.stamp_date, self.stamp_time, self.stamp_alignment):
             variable.trace_add("write", self.overlay_changed)
@@ -221,7 +222,7 @@ class Editor:
 
     def make_ui(self):
         root = self.root
-        root.title("Automons · 사진 이름표")
+        root.title(f"Automons · 사진 이름표 · v{__version__}")
         root.geometry("1180x810")
         root.minsize(640, 420)
         root.configure(bg=BG)
@@ -274,6 +275,7 @@ class Editor:
         self.format_hint = ttk.Label(start_center, text="JPG · JFIF · PNG · WebP · BMP · HEIC / HEIF",
                                      style="Muted.TLabel")
         self.format_hint.pack(pady=(9, 0))
+        ttk.Label(start_center, text=f"v{__version__}", style="Muted.TLabel").pack(pady=(12, 0))
         self.workspace = ttk.Frame(root, padding=(10, 7))
         self.workspace.columnconfigure(0, weight=1)
         self.workspace.rowconfigure(0, weight=1)
