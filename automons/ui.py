@@ -710,16 +710,18 @@ class Editor:
 
     def update_review_actions(self):
         remaining, _, _ = self.label_counts()
-        has_active_draft = bool(self.active and not self.active.excluded and self.review.has_drafts([self.active]))
-        if self.labels and not remaining and not has_active_draft:
-            self.review.confirm.pack_forget()
+        active = self.active
+        editable = bool(active and not active.excluded)
+        has_active_draft = editable and self.review.has_drafts([active])
+        ready_to_save = bool(self.labels and not remaining and not has_active_draft)
+        self.review.update_confirmation(
+            visible=editable and not ready_to_save,
+            has_next=bool(active and self.next_unreviewed(active) is not active),
+        )
+        if ready_to_save:
             self.complete_button.pack(side="right")
         else:
             self.complete_button.pack_forget()
-            if self.active and not self.active.excluded:
-                self.review.confirm.pack(side="right")
-            else:
-                self.review.confirm.pack_forget()
         if self.active:
             self.review.exclude.pack(side="left")
         else:

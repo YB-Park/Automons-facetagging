@@ -77,6 +77,13 @@ class ReviewPanel:
         # Plain Enter in an entry may be completing Korean composition.
         self.name_entry.bind("<Control-Return>", self.confirm_selection)
 
+        self.confirm_row = ttk.Frame(self.entry_row)
+        self.confirm = ttk.Button(self.confirm_row, text="확인 후 다음", style="Accent.TButton", command=self.apply)
+        self.confirm.pack(side="left")
+        self.confirm.bind("<Return>", self.confirm_selection)
+        self.name_pending = ttk.Label(self.confirm_row, text="아직 적용되지 않은 이름",
+                                      style="Muted.TLabel", wraplength=135)
+
         self.memory = ttk.Frame(parent)
         self.remember_toggle = ttk.Checkbutton(self.memory, text="다음에도 이 얼굴 기억하기",
                                               variable=self.remember, command=self.remember_changed)
@@ -89,13 +96,22 @@ class ReviewPanel:
         self.note_entry = ttk.Entry(self.note_row, textvariable=self.note)
         self.note_entry.pack(fill="x")
         self.note_entry.bind("<Control-Return>", self.confirm_selection)
-        self.confirm = ttk.Button(actions, text="확인 후 다음", style="Accent.TButton", command=self.apply)
-        self.confirm.pack(side="right")
-        self.confirm.bind("<Return>", self.confirm_selection)
         self.exclude = ttk.Button(actions, text="이번 사진에서 제외", command=editor.remove_label)
         self.exclude.pack(side="left")
         self.name.trace_add("write", self.name_changed)
         self.note.trace_add("write", self.note_changed)
+
+    def update_confirmation(self, *, visible, has_next):
+        self.confirm.configure(text="확인 후 다음" if has_next else "이름 적용")
+        if visible:
+            self.confirm_row.pack(fill="x", pady=(5, 0))
+        else:
+            self.confirm_row.pack_forget()
+        text = self.name.get().strip()
+        if visible and text and self.label and text != self.label.name:
+            self.name_pending.pack(side="left", padx=(8, 0))
+        else:
+            self.name_pending.pack_forget()
 
     def reset(self):
         self.drafts.clear()
@@ -230,7 +246,7 @@ class ReviewPanel:
         linkable = self.linkable()
         can_remember = bool(linkable and self.label.trainable)
         self.name_entry.configure(state="normal" if editable else "disabled")
-        self.confirm.configure(state="normal" if editable else "disabled")
+        self.confirm.configure(state="normal" if editable and self.name.get().strip() else "disabled")
         self.exclude.configure(text="다시 포함" if self.label and self.label.excluded else "이번 사진에서 제외",
                                state="normal" if self.label else "disabled")
         self.menu.delete(0, "end")
