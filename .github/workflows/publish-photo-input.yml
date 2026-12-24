@@ -1,0 +1,33 @@
+name: Publish the photo input Windows build
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/publish-photo-input.yml']
+permissions:
+  actions: read
+  contents: write
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v6
+        env:
+          GIT_LFS_SKIP_SMUDGE: '1'
+      - name: Verify and publish the Windows executable
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          archive="$RUNNER_TEMP/windows-build.zip"
+          gh api 'repos/YB-Park/Automons-facetagging/actions/artifacts/17741493017/zip' > "$archive"
+          printf '%s  %s\n' 'aab013d4a89431cf9518290ed71ca0d0e5fa3dccba093f7ea8108fcd00305f11' "$archive" | sha256sum --check
+          mkdir -p dist
+          unzip -p "$archive" AutomonsFacetagging.exe > dist/AutomonsFacetagging.exe
+          sha256sum dist/AutomonsFacetagging.exe
+          git lfs install --local
+          git add dist/AutomonsFacetagging.exe
+          git show :dist/AutomonsFacetagging.exe | git lfs pointer --check --stdin
+          git -c user.email='41898282+github-actions[bot]@users.noreply.github.com' \
+              -c user.name='github-actions[bot]' commit -m 'Update dist with JFIF, face-edge lines and file drop'
+          git push origin HEAD:main
