@@ -1,0 +1,57 @@
+name: Windows executable
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - '.github/workflows/windows.yml'
+      - 'automons/**'
+      - 'scripts/**'
+      - 'tests/**'
+      - 'requirements.txt'
+      - 'run_automons.py'
+
+permissions:
+  contents: read
+
+jobs:
+  windows-x64:
+    runs-on: windows-2022
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+          architecture: 'x64'
+      - name: Download build inputs
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $ProgressPreference = "SilentlyContinue"
+          python -m pip --disable-pip-version-check download --only-binary ':all:' --dest "$env:RUNNER_TEMP\wheelhouse" -r requirements.txt "PyInstaller>=6.12,<7"
+          if ($LASTEXITCODE -ne 0) { throw "Wheel download failed." }
+          New-Item -ItemType Directory -Path assets/models -Force | Out-Null
+          $Models = @{
+            "face_detection_yunet" = "face_detection_yunet_2023mar.onnx"
+            "face_recognition_sface" = "face_recognition_sface_2021dec.onnx"
+          }
+          foreach ($Model in $Models.GetEnumerator()) {
+            $Remote = "https://media.githubusercontent.com/media/opencv/opencv_zoo/main/models"
+            Invoke-WebRequest "$Remote/$($Model.Key)/$($Model.Value)" -OutFile "assets/models/$($Model.Value)"
+            $Source = "https://raw.githubusercontent.com/opencv/opencv_zoo/main/models"
+            Invoke-WebRequest "$Source/$($Model.Key)/LICENSE" -OutFile "assets/models/$($Model.Key)-LICENSE.txt"
+          }
+      - name: Build and smoke-test executable
+        shell: pwsh
+        run: ./scripts/build-windows.ps1 -Wheelhouse "$env:RUNNER_TEMP\wheelhouse"
+      - name: Upload Windows ZIP
+        uses: actions/upload-artifact@v6
+        with:
+          name: AutomonsFacetagging-Windows-x64
+          path: dist/AutomonsFacetagging-Windows-x64.zip
+          compression-level: 0
+          retention-days: 7
+          if-no-files-found: error
