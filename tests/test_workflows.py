@@ -16,61 +16,61 @@ from automons.store import Store
 
 class StoreTests(unittest.TestCase):
     def test_only_requested_confirmed_eligible_samples_are_stored(self):
-        with tempfile.TemporaryDirectory() as temporary:
-            store = Store(Path(temporary) / "profile.sqlite3")
-            self.addCleanup(store.db.close)
-            known = eligible("김하나")
-            unreviewed = eligible("자동 제안", box=(100, 100, 170, 170))
-            unreviewed.confirmed = False
-            display_only = eligible("표시만", box=(180, 100, 230, 170))
-            display_only.remember = False
-            excluded = eligible("제외", box=(235, 100, 280, 170))
-            excluded.excluded = True
-            weak = eligible("품질 미달", box=(290, 100, 330, 170))
-            weak.trainable = False
-            manual = Label((200, 200), name="수동", confirmed=True, remember=True)
-            labels = [known, unreviewed, display_only, excluded, weak, manual]
-            self.assertEqual(store.people(), [])
-            self.assertEqual(store.count_new("photo", labels), 1)
-            self.assertEqual(store.remember("photo", labels), 1)
-            saved = [(known.person_id, "김하나", b"a")]
-            self.assertEqual(store.references(), saved)
-            known.remember = True
-            self.assertEqual(store.count_new("photo", [known]), 0)
-            self.assertEqual(store.remember("photo", [known]), 0)
-            self.assertEqual(store.references(), saved)
-            known.name, known.remember = "이 사진의 별칭", True
-            store.remember("other", [known])
-            self.assertEqual(store.people(), [(known.person_id, "김하나", "")])
+        temporary = self.enterContext(tempfile.TemporaryDirectory())
+        store = Store(Path(temporary) / "profile.sqlite3")
+        self.addCleanup(store.db.close)
+        known = eligible("김하나")
+        unreviewed = eligible("자동 제안", box=(100, 100, 170, 170))
+        unreviewed.confirmed = False
+        display_only = eligible("표시만", box=(180, 100, 230, 170))
+        display_only.remember = False
+        excluded = eligible("제외", box=(235, 100, 280, 170))
+        excluded.excluded = True
+        weak = eligible("품질 미달", box=(290, 100, 330, 170))
+        weak.trainable = False
+        manual = Label((200, 200), name="수동", confirmed=True, remember=True)
+        labels = [known, unreviewed, display_only, excluded, weak, manual]
+        self.assertEqual(store.people(), [])
+        self.assertEqual(store.count_new("photo", labels), 1)
+        self.assertEqual(store.remember("photo", labels), 1)
+        saved = [(known.person_id, "김하나", b"a")]
+        self.assertEqual(store.references(), saved)
+        known.remember = True
+        self.assertEqual(store.count_new("photo", [known]), 0)
+        self.assertEqual(store.remember("photo", [known]), 0)
+        self.assertEqual(store.references(), saved)
+        known.name, known.remember = "이 사진의 별칭", True
+        store.remember("other", [known])
+        self.assertEqual(store.people(), [(known.person_id, "김하나", "")])
 
     def test_explicit_new_person_with_same_face_and_name_uses_new_id(self):
-        with tempfile.TemporaryDirectory() as temporary:
-            store = Store(Path(temporary) / "profile.sqlite3")
-            self.addCleanup(store.db.close)
-            known = eligible("동명이인")
-            self.assertEqual(store.remember("photo", [known]), 1)
-            same = eligible("동명이인")
-            same.note = "사진팀"
-            self.assertEqual(store.remember("photo", [same]), 1)
-            self.assertNotEqual(known.person_id, same.person_id)
-            self.assertEqual(store.people(), [(known.person_id, "동명이인", ""),
-                                              (same.person_id, "동명이인", "사진팀")])
-            self.assertEqual(store.references(), [(same.person_id, "동명이인", b"a")])
+        temporary = self.enterContext(tempfile.TemporaryDirectory())
+        store = Store(Path(temporary) / "profile.sqlite3")
+        self.addCleanup(store.db.close)
+        known = eligible("동명이인")
+        self.assertEqual(store.remember("photo", [known]), 1)
+        same = eligible("동명이인")
+        same.note = "사진팀"
+        self.assertEqual(store.remember("photo", [same]), 1)
+        self.assertNotEqual(known.person_id, same.person_id)
+        self.assertEqual(store.people(), [(known.person_id, "동명이인", ""),
+                                          (same.person_id, "동명이인", "사진팀")])
+        self.assertEqual(store.references(), [(same.person_id, "동명이인", b"a")])
 
     def test_open_existing_db_adds_note_without_losing_profiles(self):
         import sqlite3
 
-        with tempfile.TemporaryDirectory() as temporary:
-            path = Path(temporary) / "profile.sqlite3"
-            with sqlite3.connect(path) as old:
-                old.execute("CREATE TABLE person (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL)")
-                old.execute("INSERT INTO person(name) VALUES ('기존 인물')")
-            old.close()
-            store = Store(path)
-            self.addCleanup(store.db.close)
-            self.assertEqual(store.people(), [(1, "기존 인물", "")])
-            store.set_note(1, "운영팀")
-            self.assertEqual(store.people(), [(1, "기존 인물", "운영팀")])
+        temporary = self.enterContext(tempfile.TemporaryDirectory())
+        path = Path(temporary) / "profile.sqlite3"
+        with sqlite3.connect(path) as old:
+            old.execute("CREATE TABLE person (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL)")
+            old.execute("INSERT INTO person(name) VALUES ('기존 인물')")
+        old.close()
+        store = Store(path)
+        self.addCleanup(store.db.close)
+        self.assertEqual(store.people(), [(1, "기존 인물", "")])
+        store.set_note(1, "운영팀")
+        self.assertEqual(store.people(), [(1, "기존 인물", "운영팀")])
 
 
 def eligible(name, box=(30, 30, 90, 90)):

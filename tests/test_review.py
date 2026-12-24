@@ -37,32 +37,32 @@ class ReviewTests(unittest.TestCase):
         self.assertTrue(redo.labels[0].excluded)
 
     def test_deleted_examples_are_not_recreated_until_explicitly_requested(self):
-        with TemporaryDirectory() as root:
-            store = Store(Path(root) / "faces.sqlite3")
-            self.addCleanup(store.db.close)
-            face = eligible("김지우")
-            other = eligible("다른 사진")
-            store.remember("now", [face])
-            store.remember("earlier", [other])
-            face.remember = True
-            history = History()
-            history.record(Snapshot.capture([face], face, ()))
-            editor = SimpleNamespace(labels=[face], photo_id="now", history=history,
-                                     refresh_list=Mock(), changed=Mock())
-            unrelated = store.remove_sample(store.samples(other.person_id)[0][0])
-            Editor.sample_deleted(editor, unrelated)
-            self.assertTrue(face.remember)
-            removed = store.remove_sample(store.samples(face.person_id)[0][0])
-            Editor.sample_deleted(editor, removed)
-            self.assertFalse(face.remember)
-            self.assertEqual(face.name, "김지우")
-            self.assertFalse(history.past[0].labels[0].remember)
-            self.assertEqual(store.remember("now", [face]), 0)
-            self.assertEqual(store.samples(face.person_id), [])
-            face.remember = True
-            self.assertEqual(store.remember("now", [face]), 1)
-            self.assertEqual(store.remember("now", [face]), 0)
-            self.assertEqual(len(store.samples(face.person_id)), 1)
+        root = self.enterContext(TemporaryDirectory())
+        store = Store(Path(root) / "faces.sqlite3")
+        self.addCleanup(store.db.close)
+        face = eligible("김지우")
+        other = eligible("다른 사진")
+        store.remember("now", [face])
+        store.remember("earlier", [other])
+        face.remember = True
+        history = History()
+        history.record(Snapshot.capture([face], face, ()))
+        editor = SimpleNamespace(labels=[face], photo_id="now", history=history,
+                                 refresh_list=Mock(), changed=Mock())
+        unrelated = store.remove_sample(store.samples(other.person_id)[0][0])
+        Editor.sample_deleted(editor, unrelated)
+        self.assertTrue(face.remember)
+        removed = store.remove_sample(store.samples(face.person_id)[0][0])
+        Editor.sample_deleted(editor, removed)
+        self.assertFalse(face.remember)
+        self.assertEqual(face.name, "김지우")
+        self.assertFalse(history.past[0].labels[0].remember)
+        self.assertEqual(store.remember("now", [face]), 0)
+        self.assertEqual(store.samples(face.person_id), [])
+        face.remember = True
+        self.assertEqual(store.remember("now", [face]), 1)
+        self.assertEqual(store.remember("now", [face]), 0)
+        self.assertEqual(len(store.samples(face.person_id)), 1)
 
     def test_locked_db_keeps_previous_draft_and_allows_retry(self):
         root = Mock()
