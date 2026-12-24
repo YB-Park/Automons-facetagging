@@ -78,21 +78,25 @@ def stamp_rect(stamp, image_size):
     return rectangle(clamp_position((x, height - h - margin), (w, h), image_size), (w, h)), size
 
 
-def label_metrics(label, image_size, default_size):
+def label_text(label, editing=False):
+    return f"제안 · {label.name}" if editing and label.name and not label.confirmed else label.display_name
+
+
+def label_metrics(label, image_size, default_size, *, editing=False):
     requested = label.size or default_size
     low, high = 1, requested
     while low < high:
         middle = (low + high + 1) // 2
-        dimensions = bounds(label.display_name, middle)
+        dimensions = bounds(label_text(label, editing), middle)
         if all(length <= edge for length, edge in zip(dimensions, image_size)):
             low = middle
         else:
             high = middle - 1
-    return low, bounds(label.display_name, low)
+    return low, bounds(label_text(label, editing), low)
 
 
-def label_rect(label, image_size, default_size):
-    _, dimensions = label_metrics(label, image_size, default_size)
+def label_rect(label, image_size, default_size, *, editing=False):
+    _, dimensions = label_metrics(label, image_size, default_size, editing=editing)
     position = clamp_position(label.position or label.anchor, dimensions, image_size)
     return rectangle(position, dimensions)
 
@@ -142,7 +146,7 @@ def reflow_labels(labels, image_size, size, stamp):
 
 
 def layout_conflicts(labels, image_size, size, stamp, *, output_only=False):
-    names = [(label, label_rect(label, image_size, size)) for label in labels
+    names = [(label, label_rect(label, image_size, size, editing=not output_only)) for label in labels
              if label.printable or (not output_only and label.name and not label.excluded)]
     faces = [label.face_box for label in labels if label.face_box]
     conflicts = []
@@ -220,7 +224,7 @@ def draw_overlays(base, labels, image_size, size, color, stamp=None, *,
                   stroke_width=0 if chip else max(1, round(font_size / 18)),
                   stroke_fill=(12, 18, 22, 210))
 
-    visible = [(label, label_rect(label, image_size, size))
+    visible = [(label, label_rect(label, image_size, size, editing=editing))
                for label in labels if not label.excluded and (editing or label.printable)]
     if lines:
         for label, rect in visible:
@@ -231,8 +235,8 @@ def draw_overlays(base, labels, image_size, size, color, stamp=None, *,
     if editing and active and active.face_box and not active.excluded:
         draw.rectangle(box(active.face_box), outline=(45, 232, 198, 205), width=stroke_width + 1)
     for label, rect in visible:
-        font_size, _ = label_metrics(label, image_size, size)
-        text(label.display_name, rect, font_size,
+        font_size, _ = label_metrics(label, image_size, size, editing=editing)
+        text(label_text(label, editing), rect, font_size,
              (label.color or color) if label.name else "#ffdd83")
         if editing and label is active:
             draw.rounded_rectangle(box(rect), radius=max(2, stroke_width * 2),
@@ -242,10 +246,15 @@ def draw_overlays(base, labels, image_size, size, color, stamp=None, *,
         text(stamp.text, watermark[0], watermark[1], "#ffffff", chip=False)
 
 
-def export_photo(path, photo, labels, size, color, stamp, include_lines):
+def compose_photo(photo, labels, size, color, stamp, include_lines):
     render = Image.new("RGB", photo.size, (255, 255, 255))
     render.paste(photo, mask=photo.getchannel("A"))
     draw_overlays(render, labels, photo.size, size, color, stamp, lines=include_lines)
+    return render
+
+
+def export_photo(path, photo, labels, size, color, stamp, include_lines):
+    render = compose_photo(photo, labels, size, color, stamp, include_lines)
     encoding = "PNG" if path.suffix.lower() == ".png" else "JPEG"
     handle, temporary = tempfile.mkstemp(suffix=path.suffix, dir=path.parent)
     os.close(handle)

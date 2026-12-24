@@ -1,0 +1,36 @@
+name: UI comparison
+
+on:
+  push:
+    branches: [review/ui-workflow]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  comparison:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          path: candidate
+          persist-credentials: false
+      - uses: actions/checkout@v6
+        with:
+          ref: 0a48d516f2a9c6761fb2b366a5f79de4b8156359
+          path: baseline
+          persist-credentials: false
+      - name: Install capture environment
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq xvfb xauth python3-tk python3-pil.imagetk python3-numpy fonts-noto-cjk
+      - name: Capture the same photo and window size before and after
+        run: |
+          PYTHONPATH="$GITHUB_WORKSPACE/baseline" xvfb-run -a -s '-screen 0 1280x870x24' /usr/bin/python3 candidate/tests/capture_review_ui.py comparison/before
+          PYTHONPATH="$GITHUB_WORKSPACE/candidate" xvfb-run -a -s '-screen 0 1280x870x24' /usr/bin/python3 candidate/tests/capture_review_ui.py comparison/after
+      - uses: actions/upload-artifact@v6
+        with:
+          name: UI-comparison-1100x740
+          path: comparison
+          if-no-files-found: error
