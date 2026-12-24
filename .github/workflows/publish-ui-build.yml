@@ -1,0 +1,33 @@
+name: Publish the verified UI build
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/publish-ui-build.yml']
+permissions:
+  actions: read
+  contents: write
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v6
+        env:
+          GIT_LFS_SKIP_SMUDGE: '1'
+      - name: Verify and publish the Windows executable
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          archive="$RUNNER_TEMP/windows-build.zip"
+          gh api 'repos/YB-Park/Automons-facetagging/actions/artifacts/17742123707/zip' > "$archive"
+          printf '%s  %s\n' '73ef483feec7b4c27dbec809f1b7aad02a02ab49ff2a5748b3d294c6af94ada2' "$archive" | sha256sum --check
+          mkdir -p dist
+          unzip -p "$archive" AutomonsFacetagging.exe > dist/AutomonsFacetagging.exe
+          sha256sum dist/AutomonsFacetagging.exe
+          git lfs install --local
+          git add dist/AutomonsFacetagging.exe
+          git show :dist/AutomonsFacetagging.exe | git lfs pointer --check --stdin
+          git -c user.email='41898282+github-actions[bot]@users.noreply.github.com' \
+              -c user.name='github-actions[bot]' commit -m 'Update dist with the verified UI build'
+          git push origin HEAD:main
