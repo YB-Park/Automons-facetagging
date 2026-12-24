@@ -1,5 +1,8 @@
+import ctypes
+from ctypes import wintypes
 import os
 from pathlib import Path
+from struct import pack
 from tempfile import TemporaryDirectory
 import tkinter as tk
 import unittest
@@ -10,6 +13,7 @@ from PIL import Image
 from automons.domain import Label
 from automons.store import Store
 from automons.ui import Editor, LocalPicker
+from automons.windows_drop import WM_DROPFILES
 
 
 @unittest.skipUnless(os.name == "nt", "Windows GUI integration")
@@ -68,6 +72,46 @@ class WindowsEditorTests(unittest.TestCase):
                 if "editor" in locals():
                     with patch.object(editor, "confirm_discard", return_value=True):
                         editor.close()
+                else:
+                    store.db.close()
+                    root.destroy()
+
+
+    def test_native_explorer_drop_on_photo_canvas(self):
+        with TemporaryDirectory() as temporary:
+            folder = Path(temporary)
+            photo = folder / "한글 사진.jfif"
+            Image.new("RGB", (100, 80)).save(photo, format="JPEG")
+            store = Store(folder / "faces.sqlite3")
+            root = tk.Tk()
+            try:
+                editor = Editor(root, store)
+                root.update()
+                self.assertIsNotNone(editor.drop_target)
+                data = pack("<IllII", 20, 0, 0, 0, 1) + (str(photo) + "\0\0").encode("utf-16-le")
+                kernel = ctypes.windll.kernel32
+                kernel.GlobalAlloc.argtypes = (wintypes.UINT, ctypes.c_size_t)
+                kernel.GlobalAlloc.restype = wintypes.HGLOBAL
+                kernel.GlobalLock.argtypes = (wintypes.HGLOBAL,)
+                kernel.GlobalLock.restype = ctypes.c_void_p
+                kernel.GlobalUnlock.argtypes = (wintypes.HGLOBAL,)
+                drop = kernel.GlobalAlloc(0x0042, len(data))
+                self.assertTrue(drop)
+                buffer = kernel.GlobalLock(drop)
+                self.assertTrue(buffer)
+                ctypes.memmove(buffer, data, len(data))
+                kernel.GlobalUnlock(drop)
+
+                send = ctypes.windll.user32.SendMessageW
+                send.argtypes = (wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM)
+                send.restype = wintypes.LPARAM
+                with patch.object(editor, "open_path") as request:
+                    send(editor.canvas.winfo_id(), WM_DROPFILES, drop, 0)
+                    root.update()
+                    request.assert_called_once_with(photo)
+            finally:
+                if "editor" in locals():
+                    editor.close()
                 else:
                     store.db.close()
                     root.destroy()

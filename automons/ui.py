@@ -16,6 +16,7 @@ from .imaging import (PALETTE, clamp_position, draw_overlays, export_photo,
 from .paths import local_path, local_roots
 from .review_panel import ReviewPanel
 from .store import Store, default_db
+from .windows_drop import WindowsFileDrop
 
 BG = "#11191b"
 PANEL = "#1c2729"
@@ -23,7 +24,7 @@ EDGE = "#344447"
 TEXT = "#eef4ef"
 MUTED = "#b1c2bf"
 MINT = "#8df1d6"
-INPUTS = {".jpg", ".jpeg", ".jpe", ".png", ".webp", ".bmp", ".heic", ".heif"}
+INPUTS = {".jpg", ".jpeg", ".jpe", ".jfif", ".png", ".webp", ".bmp", ".heic", ".heif"}
 OUTPUTS = {".jpg", ".jpeg", ".png"}
 MODELS = Path(getattr(sys, "_MEIPASS", Path(__file__).resolve().parents[1])) / "assets" / "models"
 
@@ -184,6 +185,12 @@ class Editor:
         self.base_size = 28
         self.status = tk.StringVar(value="이름을 넣을 사진을 열어 주세요.")
         self.make_ui()
+        self.drop_target = None
+        if os.name == "nt":
+            try:
+                self.drop_target = WindowsFileDrop(root, self.canvas, self.open_dropped_photo)
+            except OSError as error:
+                self.status.set(f"{error} 사진 열기 버튼을 사용해 주세요.")
         for variable in (self.preview, self.save_lines, self.stamp_on,
                          self.stamp_date, self.stamp_time, self.stamp_alignment):
             variable.trace_add("write", self.overlay_changed)
@@ -412,12 +419,31 @@ class Editor:
             self.changed()
 
     def open(self):
-        if self.loading or not self.confirm_discard():
+        if self.loading:
             return
         chooser = LocalPicker(self.root, self.last_folder)
         self.root.wait_window(chooser)
         if chooser.result:
-            self.open_path(chooser.result)
+            self.open_selected_photo(chooser.result)
+
+    def open_dropped_photo(self, path):
+        if self.loading or self.root.grab_current() is not None:
+            return
+        if path is None:
+            messagebox.showinfo("사진 끌어놓기", "한 번에 사진 한 장만 놓아 주세요.", parent=self.root)
+            return
+        self.open_selected_photo(path)
+
+    def open_selected_photo(self, path):
+        try:
+            path = local_path(path)
+            if path.suffix.lower() not in INPUTS or not path.is_file():
+                raise ValueError("JPG, JFIF, PNG, WebP, BMP, HEIC/HEIF 사진을 선택해 주세요.")
+        except (ValueError, OSError) as error:
+            messagebox.showerror("사진 열기", str(error), parent=self.root)
+            return
+        if self.confirm_discard():
+            self.open_path(path)
 
     def open_path(self, path):
         use_db = True
@@ -779,9 +805,9 @@ class Editor:
         vw, vh = max(1, self.canvas.winfo_width()), max(1, self.canvas.winfo_height())
         if self.photo is None:
             self.canvas.delete("all")
-            self.canvas.create_text(vw / 2, vh / 2 - 12, text="사진을 열어 시작하세요", fill=TEXT,
+            self.canvas.create_text(vw / 2, vh / 2 - 12, text="사진을 끌어다 놓으세요" if self.drop_target else "사진을 열어 시작하세요", fill=TEXT,
                                     font=("Segoe UI", 20, "bold"))
-            self.canvas.create_text(vw / 2, vh / 2 + 24, text="JPG · PNG · WebP · BMP · HEIC / HEIF", fill=MUTED)
+            self.canvas.create_text(vw / 2, vh / 2 + 24, text="JPG · JFIF · PNG · WebP · BMP · HEIC / HEIF", fill=MUTED)
             return
         w, h = self.photo.size
         self.scale = max(0.001, min((vw - 10) / w, (vh - 10) / h)) * self.zoom
@@ -1037,6 +1063,8 @@ class Editor:
 
     def close(self):
         if self.confirm_discard():
+            if self.drop_target:
+                self.drop_target.close()
             self.executor.shutdown(wait=False, cancel_futures=True)
             self.store.db.close()
             self.root.destroy()

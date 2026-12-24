@@ -9,7 +9,8 @@ from unittest.mock import Mock, patch
 from PIL import Image
 
 from automons.domain import History, Label, Snapshot, Stamp
-from automons.imaging import chip_fill, intersection, label_rect, layout_conflicts, reflow_labels
+from automons.imaging import (chip_fill, connector_segment, draw_overlays, intersection, label_rect,
+                              layout_conflicts, open_photo, reflow_labels)
 from automons.store import Store
 from automons.ui import Editor, LocalPicker
 from test_workflows import eligible
@@ -156,6 +157,37 @@ class ReviewTests(unittest.TestCase):
             picker.filename.get.return_value = existing.name
             LocalPicker.accept(picker, use_entry=True)
             self.assertEqual(picker.result, existing)
+
+    def test_jfif_decodes_and_dropped_photo_respects_unsaved_edits(self):
+        with TemporaryDirectory() as directory:
+            photo = Path(directory) / "사진 파일.JFIF"
+            Image.new("RGB", (128, 90), "#cda792").save(photo, format="JPEG")
+            self.assertEqual(open_photo(photo)[0].size, (128, 90))
+            picker = SimpleNamespace(root=Mock(), confirm_discard=Mock(side_effect=[False, True]),
+                                     open_path=Mock())
+            Editor.open_selected_photo(picker, photo)
+            picker.open_path.assert_not_called()
+            Editor.open_selected_photo(picker, photo)
+            picker.open_path.assert_called_once_with(photo)
+
+    def test_connector_begins_at_face_boundary_and_skips_face_overlap(self):
+        face = Label((100, 100), (80, 70, 120, 130), "얼굴", confirmed=True)
+        self.assertEqual(connector_segment(face, (150, 90, 170, 110)), ((120, 100), (150, 100)))
+        self.assertEqual(connector_segment(face, (90, 150, 110, 170)), ((100, 130), (100, 150)))
+        self.assertEqual(connector_segment(face, (140, 160, 160, 180)), ((120, 130), (140, 160)))
+        self.assertIsNone(connector_segment(face, (105, 108, 145, 140)))
+        self.assertEqual(connector_segment(Label((40, 40)), (50, 35, 75, 60)),
+                         ((40, 40), (50, 40)))
+
+        face.position = (175, 92)
+        with_line = Image.new("RGB", (320, 220), "grey")
+        without_line = with_line.copy()
+        draw_overlays(with_line, [face], with_line.size, 14, "#ffffff", lines=True)
+        draw_overlays(without_line, [face], without_line.size, 14, "#ffffff")
+        self.assertEqual(with_line.crop((81, 71, 119, 129)).tobytes(),
+                         without_line.crop((81, 71, 119, 129)).tobytes())
+        self.assertNotEqual(with_line.crop((122, 85, 170, 105)).tobytes(),
+                            without_line.crop((122, 85, 170, 105)).tobytes())
 
     def test_reflow_respects_pinning_and_counts_exact_overlaps(self):
         size = (4000, 3000)

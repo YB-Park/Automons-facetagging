@@ -20,7 +20,7 @@ def open_photo(path):
         register_heif_opener(thumbnails=False)
     with Image.open(path) as source:
         if source.format not in FORMATS:
-            raise ValueError("지원 형식은 JPG, PNG, WebP, BMP, HEIC/HEIF입니다.")
+            raise ValueError("지원 형식은 JPG, JFIF, PNG, WebP, BMP, HEIC/HEIF입니다.")
         photo = ImageOps.exif_transpose(source).convert("RGBA")
     photo.info.clear()
     photo_id = hashlib.sha256(f"{photo.width}x{photo.height}:".encode())
@@ -167,6 +167,25 @@ def chip_fill(color):
     luminance = 0.2126 * red + 0.7152 * green + 0.0722 * blue
     return (246, 249, 252, 220) if luminance < 110 else (15, 24, 30, 200)
 
+
+def connector_segment(label, rect):
+    ax, ay = label.anchor
+    x0, y0, x1, y1 = rect
+    edge = (max(x0, min(ax, x1)), max(y0, min(ay, y1)))
+    if edge == label.anchor:
+        return None
+    if label.face_box is None:
+        return label.anchor, edge
+
+    left, top, right, bottom = label.face_box
+    if left <= edge[0] <= right and top <= edge[1] <= bottom:
+        return None
+    dx, dy = edge[0] - ax, edge[1] - ay
+    horizontal = ((right if dx > 0 else left) - ax) / dx if dx else math.inf
+    vertical = ((bottom if dy > 0 else top) - ay) / dy if dy else math.inf
+    t = min(horizontal, vertical)
+    return (ax + t * dx, ay + t * dy), edge
+
 def draw_overlays(base, labels, image_size, size, color, stamp=None, *,
                   lines=False, editing=False, active=None, scale=1, offset=(0, 0)):
     draw = ImageDraw.Draw(base, "RGBA")
@@ -205,10 +224,10 @@ def draw_overlays(base, labels, image_size, size, color, stamp=None, *,
                for label in labels if not label.excluded and (editing or label.printable)]
     if lines:
         for label, rect in visible:
-            x0, y0, x1, y1 = rect
-            ax, ay = label.anchor
-            edge = (max(x0, min(ax, x1)), max(y0, min(ay, y1)))
-            dashed(point(ax, ay), point(*edge))
+            segment = connector_segment(label, rect)
+            if segment:
+                start, end = segment
+                dashed(point(*start), point(*end))
     if editing and active and active.face_box and not active.excluded:
         draw.rectangle(box(active.face_box), outline=(45, 232, 198, 205), width=stroke_width + 1)
     for label, rect in visible:
