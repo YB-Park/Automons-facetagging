@@ -456,7 +456,10 @@ class Editor:
         self.tab = name
         self.review_tab.configure(style="Selected.Tab.TButton" if name == "review" else "Tab.TButton")
         self.style_tab.configure(style="Selected.Tab.TButton" if name == "style" else "Tab.TButton")
-        (self.review_page if name == "review" else self.style_page).tkraise()
+        visible, hidden = ((self.review_page, self.style_page) if name == "review"
+                           else (self.style_page, self.review_page))
+        hidden.grid_remove()
+        visible.grid()
 
     def toggle_panel(self):
         self.panel_visible = not self.panel_visible
@@ -666,14 +669,16 @@ class Editor:
         else:
             self.side.grid_remove()
         if preview:
-            self.preview_panel.tkraise()
+            self.edit_panel.grid_remove()
+            self.preview_panel.grid()
             self.preview_button.pack_forget()
             self.history_buttons.pack_forget()
             self.panel_button.pack_forget()
             self.add_button.pack_forget()
             self.conflict_button.pack_forget()
         else:
-            self.edit_panel.tkraise()
+            self.preview_panel.grid_remove()
+            self.edit_panel.grid()
             self.preview_button.pack(side="right", padx=(3, 0))
             self.history_buttons.pack(side="left")
             self.panel_button.pack(side="right", padx=(0, 3))
