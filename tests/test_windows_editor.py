@@ -130,9 +130,9 @@ class WindowsEditorTests(unittest.TestCase):
                     root.geometry(f"{width}x{height}")
                     root.update()
                     self.assertTrue(editor.open_button.winfo_ismapped())
-                    self.assertFalse(editor.review.name_entry.winfo_ismapped())
-                    self.assertFalse(editor.save_button.winfo_ismapped())
-                    self.assertFalse(editor.conflict_button.winfo_ismapped())
+                    self.assertFalse(editor.review.name_entry.winfo_viewable())
+                    self.assertFalse(editor.save_button.winfo_viewable())
+                    self.assertFalse(editor.conflict_button.winfo_viewable())
 
                     labels = [Label((50 + i * 40, 160), (30 + i * 40, 125, 70 + i * 40, 190),
                                     "지우", person_id=7, trainable=True, embedding=bytes(512))

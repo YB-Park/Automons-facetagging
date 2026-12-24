@@ -182,6 +182,7 @@ class Editor:
         self.offset = (0, 0)
         self.shift = (0, 0)
         self.render_job = None
+        self.load_job = None
         self.base_key = None
         self.preview = tk.BooleanVar()
         self.tab = "review"
@@ -215,7 +216,7 @@ class Editor:
         self.root.bind("<Control-y>", lambda event: self.history_key(event, True))
         if self.drop_target:
             self.drop_hint.pack(pady=(13, 0), before=self.format_hint)
-        self.root.after_idle(self.open_button.focus_set)
+        self.open_button.focus_set()
         self.schedule()
 
     def make_ui(self):
@@ -488,7 +489,7 @@ class Editor:
         self.size_value.set((selected.size or self.base_size) if single else self.base_size)
 
     def can_replace_style(self, field, value):
-        altered = sum(getattr(label, field) not in (None, value) for label in self.labels if not label.excluded)
+        altered = sum(getattr(label, field) not in (None, value) for label in self.labels)
         caption = "크기" if field == "size" else "색상"
         return not altered or messagebox.askokcancel(
             "전체 이름표", f"전체에 적용하면 개별 {caption} {altered}개가 바뀝니다. 실행 취소로 복구할 수 있습니다.",
@@ -588,7 +589,7 @@ class Editor:
         except RuntimeError as error:
             self.open_failed(error)
             return
-        self.root.after(50, self.poll, future, path, use_db, people)
+        self.load_job = self.root.after(50, self.poll, future, path, use_db, people)
 
     def open_failed(self, error):
         self.loading = False
@@ -608,8 +609,9 @@ class Editor:
             return photo, photo_id, [], str(error)
 
     def poll(self, future, path, use_db, people):
+        self.load_job = None
         if not future.done():
-            self.root.after(50, self.poll, future, path, use_db, people)
+            self.load_job = self.root.after(50, self.poll, future, path, use_db, people)
             return
         self.loading = False
         try:
@@ -650,7 +652,7 @@ class Editor:
             self.status.set((status + mode).strip())
         self.sync()
         if self.active:
-            self.root.after_idle(self.review.name_entry.focus_set)
+            self.review.name_entry.focus_set()
 
     def sync(self):
         available = self.photo is not None and not self.loading
@@ -1391,6 +1393,9 @@ class Editor:
 
     def close(self):
         if self.confirm_discard():
+            for callback in (self.render_job, self.load_job):
+                if callback is not None:
+                    self.root.after_cancel(callback)
             if self.drop_target:
                 self.drop_target.close()
             self.executor.shutdown(wait=False, cancel_futures=True)
