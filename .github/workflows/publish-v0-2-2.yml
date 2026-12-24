@@ -1,0 +1,33 @@
+name: Publish Windows v0.2.2
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/publish-v0-2-2.yml']
+permissions:
+  actions: read
+  contents: write
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v6
+        env:
+          GIT_LFS_SKIP_SMUDGE: '1'
+      - name: Verify and publish the rebuilt executable
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          archive="$RUNNER_TEMP/windows-build.zip"
+          gh api 'repos/YB-Park/Automons-facetagging/actions/artifacts/17744930539/zip' > "$archive"
+          printf '%s  %s\n' '2c89a7138fd383bd2de722b3f0daa44a3bdaccdf048fdbc6ed05d3ce1da3c619' "$archive" | sha256sum --check
+          mkdir -p dist
+          unzip -p "$archive" AutomonsFacetagging.exe > dist/AutomonsFacetagging.exe
+          sha256sum dist/AutomonsFacetagging.exe
+          git lfs install --local
+          git add dist/AutomonsFacetagging.exe
+          git show :dist/AutomonsFacetagging.exe | git lfs pointer --check --stdin
+          git -c user.email='41898282+github-actions[bot]@users.noreply.github.com' \
+              -c user.name='github-actions[bot]' commit -m 'Publish rebuilt Windows v0.2.2 to dist'
+          git push origin HEAD:main
