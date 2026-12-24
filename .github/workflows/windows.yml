@@ -47,11 +47,11 @@ jobs:
       - name: Build and smoke-test executable
         shell: pwsh
         run: ./scripts/build-windows.ps1 -Wheelhouse "$env:RUNNER_TEMP\wheelhouse"
-      - name: Upload Windows ZIP
+      - name: Upload Windows executable
         uses: actions/upload-artifact@v6
         with:
           name: AutomonsFacetagging-Windows-x64
-          path: dist/AutomonsFacetagging-Windows-x64.zip
+          path: dist/AutomonsFacetagging.exe
           compression-level: 0
           retention-days: 7
           if-no-files-found: error

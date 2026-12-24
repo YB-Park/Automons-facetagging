@@ -2,7 +2,11 @@
 
 윈도우에서 단체 사진에 이름을 붙이는 오프라인 편집기입니다. 사진 한 장을 열어 이름표를 배치한 뒤 새 이미지로 저장합니다.
 
+합의한 기능과 외부 리뷰 항목은 [제품 요구사항](docs/requirements.md)에 정리했습니다.
+
 ## 사용법
+
+Windows x64에서 `AutomonsFacetagging.exe`를 더블클릭합니다. 실행에 필요한 Python, 라이브러리 및 모델은 파일에 포함되어 있습니다.
 
 1. **사진 열기**에서 JPG, PNG, WebP, BMP 또는 HEIC/HEIF 파일을 선택합니다. HEIC/HEIF는 대표 사진 한 장을 엽니다. 사진의 방향 메타데이터를 읽어 화면에 반영합니다.
 2. 확신이 높은 얼굴에는 이름이 자동으로 붙습니다. **미등록**을 선택하고 **이름 연결 · 수정**에서 등록된 인물을 선택하거나 새 이름을 입력합니다. 얼굴이나 이름표를 더블클릭해도 이름을 편집할 수 있습니다. **제외**로 원치 않는 이름표를 뺍니다.
@@ -31,4 +35,4 @@
 .\scripts\build-windows.ps1 -Wheelhouse C:\wheelhouse
 ```
 
-빌드 스크립트는 모델을 검사하고 로컬 wheel만으로 환경을 구성합니다. 단위 테스트와 패키지의 HEIC 및 모델 로딩 검사를 거쳐 `dist\AutomonsFacetagging-Windows-x64.zip`을 생성합니다. ZIP 전체를 풀고 폴더 안의 `AutomonsFacetagging.exe`를 실행합니다.
+빌드 스크립트는 모델을 검사하고 로컬 wheel만으로 환경을 구성합니다. 단위 테스트를 실행한 뒤 `dist\AutomonsFacetagging.exe`를 생성합니다. 실행 파일을 빈 폴더로 복사해 HEIC 해석과 모델 구동을 검사합니다.

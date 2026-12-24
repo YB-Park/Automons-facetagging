@@ -1,4 +1,7 @@
+import os
+from pathlib import Path
 import sys
+from tempfile import TemporaryDirectory
 
 
 def self_test():
@@ -25,6 +28,23 @@ def self_test():
         return 3
     if engine.recognizer.feature(np.zeros((112, 112, 3), dtype=np.uint8)).size != 128:
         return 4
+    if os.name == "nt":
+        import tkinter as tk
+
+        from automons.store import Store
+        from automons.ui import Editor
+
+        with TemporaryDirectory() as temporary:
+            store = Store(Path(temporary) / "smoke.sqlite3")
+            root = tk.Tk()
+            root.withdraw()
+            editor = Editor(root, store)
+            try:
+                root.update()
+                if not editor.canvas.winfo_exists():
+                    return 5
+            finally:
+                editor.close()
     return 0
 
 

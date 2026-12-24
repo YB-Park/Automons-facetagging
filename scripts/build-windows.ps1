@@ -26,16 +26,23 @@ try {
 
     & $Python -m unittest discover -s tests -v
     Assert-Exit "Tests"
-    & $Python -m PyInstaller --noconfirm --windowed --onedir --name AutomonsFacetagging --add-data "assets/models;assets/models" --additional-hooks-dir scripts run_automons.py
+    & $Python -m PyInstaller --noconfirm --windowed --onefile --runtime-tmpdir '%LOCALAPPDATA%\AutomonsFacetagging\Runtime' --name AutomonsFacetagging --add-data "assets/models;assets/models" --additional-hooks-dir scripts run_automons.py
     Assert-Exit "Packaging"
 
-    $App = Join-Path $Project "dist\AutomonsFacetagging\AutomonsFacetagging.exe"
-    $Smoke = Start-Process -FilePath $App -ArgumentList "--self-test" -Wait -PassThru
-    if ($Smoke.ExitCode -ne 0) {
-        throw "Packaged application smoke test failed (exit code $($Smoke.ExitCode))."
+    $App = Join-Path $Project "dist\AutomonsFacetagging.exe"
+    $SmokeDirectory = Join-Path ([System.IO.Path]::GetTempPath()) ("AutomonsSmoke-" + [guid]::NewGuid())
+    New-Item -ItemType Directory -Path $SmokeDirectory | Out-Null
+    try {
+        $Standalone = Join-Path $SmokeDirectory "AutomonsFacetagging.exe"
+        Copy-Item -LiteralPath $App -Destination $Standalone
+        $Smoke = Start-Process -FilePath $Standalone -WorkingDirectory $SmokeDirectory -ArgumentList "--self-test" -Wait -PassThru
+        if ($Smoke.ExitCode -ne 0) {
+            throw "Packaged application smoke test failed (exit code $($Smoke.ExitCode))."
+        }
     }
-    Copy-Item README.md dist\AutomonsFacetagging\README.md
-    Compress-Archive -Path dist\AutomonsFacetagging -DestinationPath dist\AutomonsFacetagging-Windows-x64.zip -Force
+    finally {
+        Remove-Item -LiteralPath $SmokeDirectory -Recurse -Force
+    }
 }
 finally {
     Pop-Location
