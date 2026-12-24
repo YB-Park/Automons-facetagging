@@ -1,3 +1,4 @@
+from concurrent.futures import Future
 import ctypes
 from ctypes import wintypes
 import os
@@ -38,7 +39,7 @@ class WindowsEditorTests(unittest.TestCase):
                 root.geometry("720x460")
                 root.update()
                 self.assertIsNotNone(editor.review.thumbnail_image)
-                self.assertIn("자동 제안 1명", editor.counts.get())
+                self.assertIn("남은 얼굴 1명", editor.counts.get())
                 self.assertFalse(editor.dirty)
 
                 editor.review.new_person()
@@ -50,9 +51,9 @@ class WindowsEditorTests(unittest.TestCase):
                 self.assertTrue(label.registration_requested)
 
                 editor.remove_label()
-                self.assertIn("제외 1명", editor.counts.get())
+                self.assertTrue(editor.active.excluded)
                 editor.restore_history(False)
-                self.assertIn("확인 1명", editor.counts.get())
+                self.assertIn("사진에 1명 표시", editor.counts.get())
                 self.assertEqual(editor.active.face_box, label.face_box)
                 self.assertTrue(editor.active.registration_requested)
                 output = folder / "checked.png"
@@ -115,3 +116,66 @@ class WindowsEditorTests(unittest.TestCase):
                 else:
                     store.db.close()
                     root.destroy()
+
+
+    def test_workspace_modes_and_drafts_at_small_sizes(self):
+        for width, height, scaling in ((1180, 810, 1.0), (1366, 768, 1.25),
+                                       (1366, 768, 1.5), (720, 460, 1.0), (640, 420, 1.0)):
+            with self.subTest(size=(width, height), scale=scaling), TemporaryDirectory() as temporary:
+                store = Store(Path(temporary) / "faces.sqlite3")
+                root = tk.Tk()
+                root.tk.call("tk", "scaling", scaling * 96 / 72)
+                editor = Editor(root, store)
+                try:
+                    root.geometry(f"{width}x{height}")
+                    root.update()
+                    self.assertTrue(editor.open_button.winfo_ismapped())
+                    self.assertFalse(editor.review.name_entry.winfo_ismapped())
+                    self.assertFalse(editor.save_button.winfo_ismapped())
+                    self.assertFalse(editor.conflict_button.winfo_ismapped())
+
+                    labels = [Label((50 + i * 40, 160), (30 + i * 40, 125, 70 + i * 40, 190),
+                                    "지우", person_id=7, trainable=True, embedding=bytes(512))
+                              for i in range(5)]
+                    pending = Future()
+                    pending.set_result((Image.new("RGBA", (640, 440), "#33495c"), "photo", labels, None))
+                    editor.poll(pending, Path(temporary) / "모임.jpg", True, [(7, "지우", "사진팀")])
+                    root.update()
+                    self.assertIs(editor.active, labels[0])
+                    self.assertTrue(editor.review.name_entry.winfo_ismapped())
+                    self.assertTrue(editor.review.confirm.winfo_ismapped())
+                    self.assertLessEqual(editor.review.confirm.winfo_rooty() + editor.review.confirm.winfo_height(),
+                                         root.winfo_rooty() + root.winfo_height())
+                    self.assertFalse(editor.review.options.winfo_ismapped())
+                    self.assertFalse(editor.stamp_fields.winfo_ismapped())
+                    for _ in range(4):
+                        editor.review.apply()
+                        root.update()
+                        self.assertFalse(editor.review.options.winfo_ismapped())
+                    self.assertIs(editor.active, labels[4])
+                    editor.review.name.set("서현")
+                    self.assertIsNone(editor.review.draft.person_id)
+                    editor.show_tab("style")
+                    editor.toggle_pin()
+                    editor.select_label(labels[0])
+                    editor.select_label(labels[4])
+                    editor.show_tab("review")
+                    root.update()
+                    self.assertEqual(editor.review.name.get(), "서현")
+                    editor.zoom = 1.2
+                    editor.save()
+                    root.update()
+                    self.assertTrue(editor.save_button.winfo_ismapped())
+                    self.assertIn("사진에 이름 4개", editor.summary_text.get())
+                    self.assertFalse(editor.review.name_entry.winfo_viewable())
+                    editor.exit_preview()
+                    root.update()
+                    self.assertEqual(editor.review.name.get(), "서현")
+                    self.assertAlmostEqual(editor.zoom, 1.2)
+                    editor.review.apply()
+                    self.assertIsNone(labels[4].person_id)
+                    self.assertFalse(labels[4].registration_requested)
+                    self.assertEqual(editor.label_counts(), (0, 5, 0))
+                finally:
+                    with patch.object(editor, "confirm_discard", return_value=True):
+                        editor.close()

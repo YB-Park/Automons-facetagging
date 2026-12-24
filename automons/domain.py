@@ -2,6 +2,7 @@ from copy import copy
 from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any
+from uuid import uuid4
 
 
 @dataclass
@@ -21,6 +22,7 @@ class Label:
     note: str = ""
     excluded: bool = False
     pinned: bool = False
+    review_id: str = field(default_factory=lambda: uuid4().hex, repr=False)
 
     @property
     def display_name(self) -> str:

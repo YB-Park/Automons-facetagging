@@ -9,6 +9,7 @@ from unittest.mock import Mock, patch
 from PIL import Image
 
 from automons.domain import History, Label, Snapshot, Stamp
+from automons.review_panel import Draft
 from automons.imaging import (chip_fill, connector_segment, draw_overlays, intersection, label_rect,
                               layout_conflicts, open_photo, reflow_labels)
 from automons.store import Store
@@ -17,6 +18,21 @@ from test_workflows import eligible
 
 
 class ReviewTests(unittest.TestCase):
+    def test_name_edit_removes_link_unless_alias_was_requested(self):
+        draft = Draft("지우", 1, "existing", True, "사진팀")
+        draft.change_name("서현")
+        self.assertEqual(draft, Draft("서현"))
+        alias = Draft("지우", 1, "existing", True, "사진팀", alias=True)
+        alias.change_name("서현")
+        self.assertEqual((alias.name, alias.person_id, alias.remember), ("서현", 1, True))
+
+    def test_summary_counts_confirmed_pending_and_excluded_separately(self):
+        people = [Label((1, 1), name=f"사람 {index}", confirmed=index < 12, excluded=index == 14)
+                  for index in range(15)]
+        editor = SimpleNamespace(labels=people)
+        self.assertEqual(Editor.label_counts(editor), (2, 12, 1))
+        self.assertEqual([label.printable for label in people].count(True), 12)
+
     def test_undo_redo_restores_exclusion_identity_and_position(self):
         face = eligible("김지우")
         face.person_id = 7
@@ -49,7 +65,7 @@ class ReviewTests(unittest.TestCase):
         history = History()
         history.record(Snapshot.capture([face], face, ()))
         editor = SimpleNamespace(labels=[face], photo_id="now", history=history,
-                                 refresh_list=Mock(), changed=Mock())
+                                 refresh_list=Mock(), changed=Mock(), review=Mock())
         unrelated = store.remove_sample(store.samples(other.person_id)[0][0])
         Editor.sample_deleted(editor, unrelated)
         self.assertTrue(face.remember)
@@ -87,7 +103,8 @@ class ReviewTests(unittest.TestCase):
         fake = SimpleNamespace(photo=Image.new("RGBA", (80, 80)), dirty=True, root=Mock(), loading=False,
                                store=Mock(), sync=Mock(), status=Mock(), executor=Mock(),
                                load=Mock(), poll=Mock(), labels=[], base_size=15, base_color="#ffffff",
-                               save_lines=Mock(), mark_saved=Mock(), refresh_list=Mock())
+                               save_lines=Mock(), mark_saved=Mock(), refresh_list=Mock(),
+                               photo_id="photo", preview=Mock(**{"get.return_value": False}))
         fake.store.references.side_effect = sqlite3.OperationalError("locked")
         with patch("automons.ui.messagebox.askyesno", return_value=True):
             Editor.open_path(fake, Path("new.png"))
@@ -103,22 +120,19 @@ class ReviewTests(unittest.TestCase):
 
     def test_timestamp_only_and_cancelled_save(self):
         editor = SimpleNamespace(photo=Image.new("RGBA", (100, 100)), loading=False, root=Mock(),
-                                 source=Path("source.png"), last_folder=Path("."), use_db=True, photo_id="photo",
-                                 store=Mock(), labels=[Label((25, 25))], base_size=15, save_to=Mock())
-        editor.store.count_new.return_value = 0
-        with patch("automons.ui.messagebox.showinfo") as warning, patch(
-            "automons.ui.LocalPicker"
-        ) as picker, patch("automons.ui.messagebox.askokcancel", return_value=True):
-            editor.stamp = Mock(return_value=None)
-            Editor.save(editor)
-            warning.assert_called_once()
+                                 source=Path("source.png"), last_folder=Path("."), use_db=True,
+                                 store=Mock(), labels=[Label((25, 25))], base_size=15, save_to=Mock(),
+                                 preview=Mock(**{"get.return_value": True}), preview_no_db=False)
+        with patch("automons.ui.LocalPicker") as picker:
+            editor.preview_summary = Mock(return_value=(None, "", 1, 0, 0, 0))
+            Editor.save_preview_copy(editor)
             picker.assert_not_called()
-            editor.stamp.return_value = Stamp(datetime(2026, 12, 24, 16, 30))
+            editor.preview_summary.return_value = (Stamp(datetime(2026, 12, 24, 16, 30)), "", 1, 0, 0, 0)
             picker.return_value.result = None
-            Editor.save(editor)
+            Editor.save_preview_copy(editor)
             editor.save_to.assert_not_called()
             picker.return_value.result = Path("timestamp-only.png")
-            Editor.save(editor)
+            Editor.save_preview_copy(editor)
             editor.save_to.assert_called_once()
             editor.store.remember.assert_not_called()
 
