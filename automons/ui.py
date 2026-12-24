@@ -203,7 +203,7 @@ class Editor:
         self.drop_target = None
         if os.name == "nt":
             try:
-                self.drop_target = WindowsFileDrop(root, (root, self.start_page, self.canvas), self.open_dropped_photo)
+                self.drop_target = WindowsFileDrop(root, (self.start_page, self.canvas), self.open_dropped_photo)
             except (ImportError, OSError, RuntimeError, tk.TclError):
                 self.status.set("끌어놓기를 시작하지 못했습니다. 사진 열기 버튼을 사용해 주세요.")
         for variable in (self.preview, self.save_lines, self.stamp_on,
