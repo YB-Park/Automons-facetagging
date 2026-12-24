@@ -5,14 +5,16 @@ from pathlib import Path
 import sqlite3
 import sys
 import tkinter as tk
-from tkinter import colorchooser, messagebox, ttk
+from tkinter import colorchooser, messagebox, simpledialog, ttk
 
 from PIL import Image, ImageDraw, ImageTk
 
-from .domain import Label, Stamp
+from .domain import History, Label, Snapshot, Stamp
 from .imaging import (PALETTE, clamp_position, draw_overlays, export_photo,
-                      label_metrics, label_rect, open_photo, place_label)
+                      label_metrics, label_rect, layout_conflicts, open_photo,
+                      place_label, reflow_labels)
 from .paths import local_path, local_roots
+from .review_panel import ReviewPanel
 from .store import Store, default_db
 
 BG = "#11191b"
@@ -63,8 +65,9 @@ class LocalPicker(tk.Toplevel):
         self.filename = ttk.Entry(footer)
         self.filename.pack(side="left", fill="x", expand=True)
         self.filename.bind("<Return>", lambda _: self.accept(use_entry=True))
-        ttk.Button(footer, text="저장" if self.saving else "열기", style="Accent.TButton",
-                   command=lambda: self.accept(use_entry=True)).pack(side="right", padx=(8, 0))
+        self.accept_button = ttk.Button(footer, text="저장" if self.saving else "열기",
+                                        style="Accent.TButton", command=lambda: self.accept(use_entry=True))
+        self.accept_button.pack(side="right", padx=(8, 0))
         self.directory = roots[0] if roots else Path("/")
         if not self.navigate(directory, quiet=True):
             self.navigate(self.directory)
@@ -96,6 +99,7 @@ class LocalPicker(tk.Toplevel):
         self.directory = directory
         self.root_var.set(directory.anchor)
         self.current.configure(text=str(directory))
+        self.accept_button.configure(text="저장" if self.saving else "열기")
         self.items = sorted(entries, key=lambda item: (not item[0], item[1].name.casefold()))
         self.list.delete(0, "end")
         for folder, path in self.items:
@@ -105,17 +109,18 @@ class LocalPicker(tk.Toplevel):
     def select(self, _event):
         if self.list.curselection():
             folder, path = self.items[self.list.curselection()[0]]
+            self.accept_button.configure(text="열기" if folder or not self.saving else "저장")
             if not folder:
                 self.filename.delete(0, "end")
                 self.filename.insert(0, path.name)
 
     def accept(self, use_entry=False):
         selected = self.list.curselection()
+        if selected and self.items[selected[0]][0]:
+            self.navigate(self.items[selected[0]][1])
+            return
         if selected and (not use_entry or not self.filename.get().strip()):
-            folder, path = self.items[selected[0]]
-            if folder:
-                self.navigate(path)
-                return
+            _, path = self.items[selected[0]]
         else:
             name = self.filename.get().strip()
             if not name:
@@ -153,6 +158,13 @@ class Editor:
         self.active = None
         self.loading = False
         self.dirty = False
+        self.use_db = True
+        self.people = []
+        self.history = History()
+        self.checkpoint = None
+        self.last_saved = None
+        self.conflicts = []
+        self.conflict_index = 0
         self.adding = False
         self.drag = None
         self.pan = None
@@ -179,13 +191,15 @@ class Editor:
         self.root.bind("<Control-o>", lambda _: self.open())
         self.root.bind("<Control-s>", lambda _: self.save())
         self.root.bind("<Escape>", lambda _: self.cancel_add())
+        self.root.bind("<Control-z>", lambda event: self.history_key(event, False))
+        self.root.bind("<Control-y>", lambda event: self.history_key(event, True))
         self.schedule()
 
     def make_ui(self):
         root = self.root
         root.title("Automons · 사진 이름표")
         root.geometry("1180x810")
-        root.minsize(940, 720)
+        root.minsize(640, 420)
         root.configure(bg=BG)
         root.option_add("*Font", ("Malgun Gothic" if os.name == "nt" else "DejaVu Sans", 10))
         style = ttk.Style(root)
@@ -211,7 +225,12 @@ class Editor:
         self.open_button.pack(side="left")
         self.save_button = ttk.Button(top, text="결과 저장", style="Accent.TButton", command=self.save)
         self.save_button.pack(side="right")
-        ttk.Button(top, text="등록 인물 관리", command=self.manage_people).pack(side="right", padx=8)
+        ttk.Button(top, text="인물 관리", command=self.manage_people).pack(side="right", padx=4)
+        ttk.Button(top, text="저장 폴더 열기", command=self.open_saved_folder).pack(side="right")
+        self.undo_button = ttk.Button(top, text="실행 취소", command=lambda: self.restore_history(False))
+        self.undo_button.pack(side="left", padx=(4, 0))
+        self.redo_button = ttk.Button(top, text="다시 실행", command=lambda: self.restore_history(True))
+        self.redo_button.pack(side="left", padx=(4, 0))
         ttk.Separator(root).pack(fill="x")
 
         body = ttk.Frame(root, padding=(12, 9))
@@ -222,7 +241,9 @@ class Editor:
         controls.pack(fill="x", pady=(0, 7))
         self.add_button = ttk.Button(controls, text="+ 이름표 추가", command=self.toggle_add)
         self.add_button.pack(side="left")
-        ttk.Checkbutton(controls, text="저장 모습 보기", variable=self.preview).pack(side="left", padx=7)
+        ttk.Checkbutton(controls, text="저장 모습 보기", variable=self.preview).pack(side="left", padx=3)
+        self.conflict_button = ttk.Button(controls, text="겹침 0", command=self.focus_conflict)
+        self.conflict_button.pack(side="left")
         ttk.Button(controls, text="맞춤", command=self.fit).pack(side="right")
         ttk.Button(controls, width=2, text="+", command=lambda: self.zoom_at(1.25)).pack(side="right", padx=4)
         ttk.Button(controls, width=2, text="−", command=lambda: self.zoom_at(0.8)).pack(side="right")
@@ -239,16 +260,23 @@ class Editor:
         self.canvas.bind("<Button-4>", lambda e: self.zoom_at(1.25, (e.x, e.y)))
         self.canvas.bind("<Button-5>", lambda e: self.zoom_at(0.8, (e.x, e.y)))
 
-        side = ttk.Frame(body, width=293)
-        side.pack(side="right", fill="y", padx=(10, 0))
-        side.pack_propagate(False)
-        overall = ttk.LabelFrame(side, text="전체 이름표")
-        overall.pack(fill="x")
-        self.overall_size = self.style_controls(overall, self.apply_global_size, self.global_color)
-        self.overall_size.set(self.base_size)
+        side_frame = ttk.Frame(body, width=322)
+        side_frame.pack(side="right", fill="y", padx=(7, 0))
+        side_frame.pack_propagate(False)
+        scroll_panel = tk.Canvas(side_frame, bg=BG, highlightthickness=0)
+        sideroll = ttk.Scrollbar(side_frame, orient="vertical", command=scroll_panel.yview)
+        sideroll.pack(side="right", fill="y")
+        scroll_panel.pack(side="left", fill="both", expand=True)
+        scroll_panel.configure(yscrollcommand=sideroll.set)
+        side = ttk.Frame(scroll_panel)
+        side_window = scroll_panel.create_window(0, 0, window=side, anchor="nw")
+        side.bind("<Configure>", lambda _: scroll_panel.configure(scrollregion=scroll_panel.bbox("all")))
+        scroll_panel.bind("<Configure>", lambda event: scroll_panel.itemconfigure(side_window, width=event.width))
+        self.review = ReviewPanel(side, self, PANEL, TEXT, MINT, BG)
+        self.review.show(None, None, [], True)
 
         selections = ttk.LabelFrame(side, text="이름표")
-        selections.pack(fill="both", expand=True, pady=(7, 0))
+        selections.pack(fill="x", pady=(0, 7))
         listing = ttk.Frame(selections)
         listing.pack(fill="both", expand=True)
         self.list = tk.Listbox(listing, height=4, bg=PANEL, fg=TEXT, selectbackground=MINT,
@@ -258,14 +286,23 @@ class Editor:
         scrollbar.pack(side="right", fill="y")
         self.list.configure(yscrollcommand=scrollbar.set)
         self.list.bind("<<ListboxSelect>>", self.from_list)
-        self.list.bind("<Double-1>", lambda _: self.edit_label())
+        self.list.bind("<Double-1>", lambda _: self.review.name_entry.focus_set())
         self.list.bind("<Delete>", lambda _: self.remove_label())
         row = ttk.Frame(selections)
         row.pack(fill="x", pady=(4, 0))
-        for caption, handler in (("이름 연결 · 수정", self.edit_label), ("제외", self.remove_label)):
-            ttk.Button(row, text=caption, command=handler).pack(side="left", fill="x", expand=True, padx=2)
-        self.single_size = self.style_controls(selections, self.apply_single_size, self.single_color)
+        ttk.Button(row, text="이름표 다시 배치", command=self.reflow).pack(side="left", fill="x", expand=True)
+        self.pin_button = ttk.Button(row, text="위치 고정", command=self.toggle_pin)
+        self.pin_button.pack(side="right", fill="x", expand=True)
+        overall = ttk.LabelFrame(side, text="전체 이름표")
+        overall.pack(fill="x")
+        self.overall_size = self.style_controls(overall, self.apply_global_size, self.global_color)
+        self.overall_size.set(self.base_size)
+        single = ttk.LabelFrame(side, text="선택한 이름표")
+        single.pack(fill="x", pady=(7, 0))
+        self.single_size = self.style_controls(single, self.apply_single_size, self.single_color)
         self.single_size.set(self.base_size)
+        ttk.Button(controls, text="글자·촬영 시각", command=lambda: self.scroll_to(scroll_panel, overall)
+                   ).pack(side="left", padx=3)
 
         stamping = ttk.LabelFrame(side, text="촬영 날짜 · 시간")
         stamping.pack(fill="x", pady=(7, 0))
@@ -282,9 +319,28 @@ class Editor:
         ttk.Combobox(fields, textvariable=self.stamp_alignment, values=("왼쪽", "가운데", "오른쪽"),
                      state="readonly", width=6).grid(row=1, column=2, sticky="ew")
         ttk.Checkbutton(side, text="저장할 때 연결선 포함", variable=self.save_lines).pack(anchor="w", pady=(7, 0))
+        scroll_panel.bind_class("ReviewScroll", "<MouseWheel>",
+                                lambda event: scroll_panel.yview_scroll(-int(event.delta / 120), "units"))
+
+        def attach_scroll(widget):
+            if not isinstance(widget, (ttk.Spinbox, ttk.Combobox, tk.Listbox)):
+                widget.bindtags((*widget.bindtags(), "ReviewScroll"))
+            for child in widget.winfo_children():
+                attach_scroll(child)
+
+        attach_scroll(side)
+        scroll_panel.bindtags((*scroll_panel.bindtags(), "ReviewScroll"))
         ttk.Separator(root).pack(fill="x")
-        ttk.Label(root, textvariable=self.status, padding=(15, 5), style="Muted.TLabel").pack(fill="x")
+        self.counts = tk.StringVar(value="")
+        ttk.Label(root, textvariable=self.counts, padding=(12, 2), style="Muted.TLabel").pack(fill="x")
+        ttk.Label(root, textvariable=self.status, padding=(12, 3), style="Muted.TLabel").pack(fill="x")
         self.sync()
+
+    @staticmethod
+    def scroll_to(canvas, widget):
+        parts = canvas.bbox("all")
+        if parts and parts[3] > 0:
+            canvas.yview_moveto(widget.winfo_y() / parts[3])
 
     def style_controls(self, parent, set_size, set_color):
         actions = ttk.Frame(parent)
@@ -319,29 +375,39 @@ class Editor:
         return value
 
     def apply_global_size(self):
+        if self.loading or self.photo is None:
+            return
         value = self.read_size(self.overall_size, self.base_size)
         if value == self.base_size:
             return
+        self.record()
         self.base_size = value
         for label in self.labels:
             label.size = None
         self.changed()
 
     def apply_single_size(self):
-        if self.active:
+        if self.active and not self.loading:
             value = self.read_size(self.single_size, self.active.size or self.base_size)
             if value != (self.active.size or self.base_size):
+                self.record()
                 self.active.size = value
                 self.changed()
 
     def global_color(self, color):
+        if self.loading or self.photo is None:
+            return
+        if color == self.base_color and all(label.color is None for label in self.labels):
+            return
+        self.record()
         self.base_color = color
         for label in self.labels:
             label.color = None
         self.changed()
 
     def single_color(self, color):
-        if self.active:
+        if self.active and not self.loading and self.active.color != color:
+            self.record()
             self.active.color = color
             self.changed()
 
@@ -354,12 +420,36 @@ class Editor:
             self.open_path(chooser.result)
 
     def open_path(self, path):
+        use_db = True
+        try:
+            references = self.store.references()
+            people = self.store.people()
+        except sqlite3.Error as error:
+            self.loading = False
+            self.sync()
+            self.status.set("얼굴 DB를 읽을 수 없습니다. 사진 열기로 다시 시도할 수 있습니다.")
+            use_without_db = messagebox.askyesno(
+                "얼굴 DB 읽기", f"얼굴 DB를 읽을 수 없습니다. 이번 사진만 DB 없이 편집할까요?\n{error}",
+                parent=self.root,
+            )
+            if not use_without_db:
+                return
+            use_db, references, people = False, [], []
         self.loading = True
         self.sync()
         self.status.set("사진을 읽고 얼굴을 찾는 중…")
-        references = self.store.references()
-        future = self.executor.submit(self.load, path, references)
-        self.root.after(50, self.poll, future, path)
+        try:
+            future = self.executor.submit(self.load, path, references)
+        except RuntimeError as error:
+            self.open_failed(error)
+            return
+        self.root.after(50, self.poll, future, path, use_db, people)
+
+    def open_failed(self, error):
+        self.loading = False
+        self.sync()
+        self.status.set("사진을 열 수 없습니다. 사진 열기로 다시 시도해 주세요.")
+        messagebox.showerror("사진 열기", str(error), parent=self.root)
 
     def load(self, path, references):
         photo, photo_id = open_photo(local_path(path))
@@ -372,19 +462,19 @@ class Editor:
         except Exception as error:
             return photo, photo_id, [], str(error)
 
-    def poll(self, future, path):
+    def poll(self, future, path, use_db, people):
         if not future.done():
-            self.root.after(50, self.poll, future, path)
+            self.root.after(50, self.poll, future, path, use_db, people)
             return
         self.loading = False
         try:
             photo, photo_id, labels, warning = future.result()
         except Exception as error:
-            self.sync()
-            self.status.set("사진을 열 수 없습니다.")
-            messagebox.showerror("사진 열기", str(error), parent=self.root)
+            self.open_failed(error)
             return
         self.photo, self.photo_id, self.labels = photo, photo_id, labels
+        self.use_db, self.people = use_db, people
+        self.history = History()
         self.source, self.last_folder = path, path.parent
         self.active = None
         self.base_size = max(14, min(2048, round(min(photo.size) * 0.025)))
@@ -401,13 +491,15 @@ class Editor:
         for label in self.labels:
             place_label(label, self.labels, self.photo.size, self.base_size, None)
         self.fit()
-        self.dirty = bool(labels)
+        self.active = self.labels[0] if self.labels else None
+        self.mark_saved()
         self.refresh_list()
         found = sum(bool(label.name) for label in labels)
         if warning:
             self.status.set(f"자동 인식 사용 불가 · 수동으로 이름표를 넣을 수 있습니다.  {warning.splitlines()[0]}")
         else:
-            self.status.set(f"{path.name}  ·  얼굴 {len(labels)}개  ·  이름 연결 {found}개")
+            mode = "  ·  DB 없이 편집" if not use_db else ""
+            self.status.set(f"{path.name}  ·  얼굴 {len(labels)}개  ·  자동 제안 {found}개{mode}")
         self.sync()
 
     def sync(self):
@@ -415,13 +507,19 @@ class Editor:
         self.open_button.configure(state="disabled" if self.loading else "normal")
         for button in (self.add_button, self.save_button):
             button.configure(state="normal" if available else "disabled")
+        self.undo_button.configure(state="normal" if available and self.history.past else "disabled")
+        self.redo_button.configure(state="normal" if available and self.history.future else "disabled")
 
     def refresh_list(self):
         self.list.delete(0, "end")
+        counts = dict.fromkeys(("확인", "자동 제안", "이름 없음", "제외"), 0)
         for index, label in enumerate(self.labels, 1):
-            self.list.insert("end", f"{index:02d}   {label.display_name}")
-            if not label.name:
-                self.list.itemconfig(index - 1, foreground="#ffdd83")
+            status = label.status
+            counts[status] += 1
+            self.list.insert("end", f"{index:02d}   {label.display_name}  ·  {status}")
+            if status != "확인":
+                self.list.itemconfig(index - 1, foreground=MUTED if label.excluded else "#ffdd83")
+        self.counts.set("   ·   ".join(f"{status} {count}명" for status, count in counts.items()))
         self.select_label(self.active)
 
     def select_label(self, label):
@@ -432,79 +530,120 @@ class Editor:
             self.list.selection_set(index)
             self.list.see(index)
         self.single_size.set((label.size if label else None) or self.base_size)
+        self.pin_button.configure(text="위치 고정 해제" if label and label.pinned else "위치 고정",
+                                  state="normal" if label and not label.excluded else "disabled")
+        self.review.show(label, self.photo, self.people, self.use_db)
         self.schedule()
 
     def from_list(self, _event):
         if self.list.curselection() and not self.loading:
-            self.preview.set(False)
-            self.select_label(self.labels[self.list.curselection()[0]])
+            label = self.labels[self.list.curselection()[0]]
+            if label is not self.active:
+                self.preview.set(False)
+                self.select_label(label)
 
-    def edit_label(self):
-        if self.active is None or self.loading:
+    def confirm_label(self, label, name, person_id, mode, remember, note):
+        if self.loading or label.excluded:
             return
-        label = self.active
-        dialog = tk.Toplevel(self.root)
-        dialog.title("이름 연결 · 수정")
-        dialog.transient(self.root)
-        panel = ttk.Frame(dialog, padding=15)
-        panel.pack(fill="both", expand=True)
-        ttk.Label(panel, text="이름").pack(anchor="w")
-        name = ttk.Entry(panel, width=33)
-        name.pack(fill="x", pady=(2, 8))
-        name.insert(0, label.name)
-        people = {"새 인물": None}
-        if label.face_box:
-            for person_id, person_name in self.store.people():
-                people[f"{person_name}  ·  #{person_id}"] = person_id
-            selected = tk.StringVar(value=next(
-                (key for key, value in people.items() if value == label.person_id), "새 인물"
-            ))
-            ttk.Label(panel, text="로컬 인물").pack(anchor="w")
-            choices = ttk.Combobox(panel, state="readonly", textvariable=selected, values=list(people), width=31)
-            choices.pack(fill="x", pady=(2, 8))
+        name = name.strip()
+        if not name or len(name) > 80:
+            messagebox.showerror("이름", "이름을 1~80자로 입력해 주세요.", parent=self.root)
+            return
+        preceding = self.snapshot()
+        label.name = name
+        label.person_id = person_id if mode == "existing" else None
+        label.new_person_name = name if mode == "new" else None
+        label.note = note.strip()[:80] if mode == "new" else ""
+        label.confirmed = True
+        label.remember = bool(self.use_db and remember and label.trainable and mode != "display")
+        self.active = self.next_unreviewed(label)
+        if not self.snapshot().same_edit(preceding):
+            self.history.record(preceding)
+        self.refresh_list()
+        self.changed()
+        if self.active is not label:
+            self.review.name_entry.focus_set()
 
-            def select_person(_event):
-                person_id = people[selected.get()]
-                name.configure(state="normal")
-                if person_id is not None:
-                    name.delete(0, "end")
-                    name.insert(0, selected.get().rsplit("  ·  #", 1)[0])
-                    name.configure(state="readonly")
-
-            choices.bind("<<ComboboxSelected>>", select_person)
-            select_person(None)
-            if not label.trainable:
-                ttk.Label(panel, text="이 얼굴은 인식 예시를 추가할 품질 기준에 미달합니다.",
-                          wraplength=285, style="Muted.TLabel").pack(anchor="w", pady=(0, 7))
-
-        def apply(_event=None):
-            value = name.get().strip()
-            if not value or len(value) > 80:
-                messagebox.showerror("이름", "이름을 1~80자로 입력해 주세요.", parent=dialog)
-                return
-            person_id = people[selected.get()] if label.face_box else None
-            if person_id is not None:
-                value = selected.get().rsplit("  ·  #", 1)[0]
-            label.name, label.person_id = value, person_id
-            dialog.destroy()
-            self.refresh_list()
-            self.changed()
-
-        ttk.Button(panel, text="적용", style="Accent.TButton", command=apply).pack(anchor="e")
-        dialog.bind("<Return>", apply)
-        dialog.bind("<Escape>", lambda _: dialog.destroy())
-        dialog.grab_set()
-        name.focus_set()
-        name.selection_range(0, "end")
-        self.root.wait_window(dialog)
+    def next_unreviewed(self, selected):
+        index = next(i for i, label in enumerate(self.labels) if label is selected)
+        return next((label for label in self.labels[index + 1:] + self.labels[:index]
+                     if not label.excluded and not label.confirmed), selected)
 
     def remove_label(self):
         if self.active is None or self.loading:
             return
-        self.labels = [item for item in self.labels if item is not self.active]
-        self.active = None
+        self.record()
+        label = self.active
+        label.excluded = not label.excluded
+        if label.excluded:
+            self.active = self.next_unreviewed(label)
         self.refresh_list()
         self.changed()
+
+    def snapshot(self):
+        return Snapshot.capture(self.labels, self.active, (
+            self.base_size, self.base_color, self.stamp_on.get(), self.stamp_date.get(),
+            self.stamp_time.get(), self.stamp_alignment.get(), self.save_lines.get(),
+        ))
+
+    def record(self):
+        if self.photo is not None and not self.loading:
+            self.history.record(self.snapshot())
+
+    def mark_saved(self):
+        self.checkpoint = self.snapshot()
+        self.dirty = False
+
+    def history_key(self, _event, redo):
+        self.restore_history(redo)
+        return "break"
+
+    def restore_history(self, redo):
+        if self.photo is None or self.loading:
+            return
+        current = self.snapshot()
+        state = self.history.redo(current) if redo else self.history.undo(current)
+        if state is None:
+            return
+        self.labels, self.active, style = state.restore()
+        self.base_size, self.base_color, enabled, date, time, alignment, lines = style
+        self.overall_size.set(self.base_size)
+        self.stamp_on.set(enabled)
+        self.stamp_date.set(date)
+        self.stamp_time.set(time)
+        self.stamp_alignment.set(alignment)
+        self.save_lines.set(lines)
+        self.refresh_list()
+        self.changed()
+
+    def reflow(self):
+        if self.photo is None or self.loading:
+            return
+        self.record()
+        reflow_labels(self.labels, self.photo.size, self.base_size, self.stamp())
+        self.changed()
+
+    def toggle_pin(self):
+        if self.active and not self.active.excluded and not self.loading:
+            self.record()
+            self.active.pinned = not self.active.pinned
+            self.refresh_list()
+            self.changed()
+
+    def focus_conflict(self):
+        if not self.conflicts:
+            return
+        x0, y0, x1, y1 = self.conflicts[self.conflict_index % len(self.conflicts)]
+        self.conflict_index += 1
+        vw, vh = self.canvas.winfo_width(), self.canvas.winfo_height()
+        w, h = self.photo.size
+        fitted = min((vw - 10) / w, (vh - 10) / h)
+        if fitted <= 0:
+            return
+        self.zoom = min(8, max(1, min(vw / max(1, x1 - x0), vh / max(1, y1 - y0)) / (fitted * 1.5)))
+        self.shift = ((w / 2 - (x0 + x1) / 2) * fitted * self.zoom,
+                      (h / 2 - (y0 + y1) / 2) * fitted * self.zoom)
+        self.schedule()
 
     def toggle_add(self):
         if not self.adding and self.photo is not None:
@@ -530,24 +669,29 @@ class Editor:
             return
         if self.adding:
             self.cancel_add()
-            label = Label((int(x), int(y)), position=(int(x), int(y)))
-            self.labels.append(label)
-            self.select_label(label)
-            self.edit_label()
-            if not label.name:
-                self.remove_label()
-            else:
+            name = simpledialog.askstring("수동 이름표", "사진에 표시할 이름", parent=self.root)
+            if name and name.strip():
+                if len(name.strip()) > 80:
+                    messagebox.showerror("이름", "이름을 1~80자로 입력해 주세요.", parent=self.root)
+                    return
+                self.record()
+                label = Label((int(x), int(y)), name=name.strip(), confirmed=True, pinned=True)
                 place_label(label, self.labels, self.photo.size, self.base_size, self.stamp())
+                self.labels.append(label)
+                self.active = label
                 self.refresh_list()
+                self.changed()
             return
         for label in reversed(self.labels):
+            if label.excluded:
+                continue
             x0, y0, x1, y1 = label_rect(label, self.photo.size, self.base_size)
             if x0 <= x <= x1 and y0 <= y <= y1:
                 self.select_label(label)
-                self.drag = (x - x0, y - y0)
+                self.drag = (x - x0, y - y0, False)
                 return
         for label in self.labels:
-            if label.face_box:
+            if label.face_box and not label.excluded:
                 x0, y0, x1, y1 = label.face_box
                 if x0 <= x <= x1 and y0 <= y <= y1:
                     self.select_label(label)
@@ -556,13 +700,18 @@ class Editor:
 
     def canvas_edit(self, event):
         if not self.preview.get() and self.active and not self.loading:
-            self.edit_label()
+            self.review.name_entry.focus_set()
 
     def canvas_drag(self, event):
         if not self.drag or self.active is None:
             return
         x, y = self.image_point(event.x, event.y)
-        dx, dy = self.drag
+        dx, dy, recorded = self.drag
+        if not recorded:
+            self.record()
+            self.drag = (dx, dy, True)
+        self.active.pinned = True
+        self.pin_button.configure(text="위치 고정 해제")
         _, dimensions = label_metrics(self.active, self.photo.size, self.base_size)
         self.active.position = clamp_position((x - dx, y - dy), dimensions, self.photo.size)
         self.changed()
@@ -616,7 +765,9 @@ class Editor:
             self.schedule()
 
     def changed(self):
-        self.dirty = self.photo is not None
+        self.dirty = bool(self.photo is not None and self.checkpoint and
+                          not self.snapshot().same_edit(self.checkpoint))
+        self.sync()
         self.schedule()
 
     def schedule(self):
@@ -654,7 +805,12 @@ class Editor:
             self.base_key = key
         image = self.base.copy()
         editing = not self.preview.get()
-        draw_overlays(image, self.labels, self.photo.size, self.base_size, self.base_color, self.stamp(),
+        stamp = self.stamp()
+        self.conflicts = layout_conflicts(self.labels, self.photo.size, self.base_size,
+                                          stamp, output_only=not editing)
+        self.conflict_button.configure(text=f"겹침 {len(self.conflicts)}",
+                                       state="normal" if self.conflicts else "disabled")
+        draw_overlays(image, self.labels, self.photo.size, self.base_size, self.base_color, stamp,
                       lines=editing or self.save_lines.get(), editing=editing,
                       active=self.active, scale=self.scale, offset=self.offset)
         self.rendered_image = ImageTk.PhotoImage(image)
@@ -669,17 +825,50 @@ class Editor:
         except ValueError as error:
             messagebox.showerror("타임스탬프", str(error), parent=self.root)
             return
+        printable = sum(label.printable for label in self.labels)
+        if not printable and not stamp:
+            messagebox.showinfo("저장할 표시 없음", "이름을 확인하거나 촬영 날짜와 시간을 입력해 주세요.",
+                                parent=self.root)
+            return
+        pending = sum(label.status == "자동 제안" for label in self.labels)
+        unnamed = sum(label.status == "이름 없음" for label in self.labels)
+        excluded = sum(label.excluded for label in self.labels)
+        conflicts = len(layout_conflicts(self.labels, self.photo.size, self.base_size, stamp, output_only=True))
+        write_db = self.use_db
+        new_count = 0
+        if write_db:
+            try:
+                new_count = self.store.count_new(self.photo_id, self.labels)
+            except sqlite3.Error as error:
+                if not messagebox.askyesno(
+                    "얼굴 DB", f"얼굴 DB를 읽을 수 없습니다. 이번에는 이미지만 저장할까요?\n{error}",
+                    parent=self.root,
+                ):
+                    return
+                write_db = False
+        summary = (f"표시 이름 {printable}명 · 미확인 제안 {pending}명 · 이름 없음 {unnamed}명 · 제외 {excluded}명\n"
+                   f"겹침 {conflicts}건 · 새로 기억할 얼굴 {new_count}개")
+        if pending or unnamed:
+            summary += "\n미확인 얼굴의 이름은 이번 이미지에 표시되지 않습니다."
+        if not write_db:
+            summary += "\n이번 저장은 이미지에만 반영됩니다."
+        if not messagebox.askokcancel("복사본 저장 전 확인", summary, parent=self.root):
+            return
+
         chooser = LocalPicker(self.root, self.last_folder, self.source.stem + "_tagged.jpg")
         self.root.wait_window(chooser)
         path = chooser.result
         if path is None:
             return
+        self.save_to(path, stamp, write_db)
+
+    def save_to(self, path, stamp, write_db):
         try:
             path = local_path(path, new_file=True)
             if path == self.source or (path.exists() and path.samefile(self.source)):
                 raise ValueError("원본 사진과 다른 이름으로 저장해 주세요.")
             if path.exists() and not messagebox.askyesno(
-                "파일 교체", f"{path.name} 파일을 교체할까요?", parent=self.root
+                "파일 교체", f"{path} 파일을 교체할까요?", parent=self.root
             ):
                 return
             export_photo(path, self.photo, self.labels, self.base_size, self.base_color,
@@ -687,19 +876,64 @@ class Editor:
         except (ValueError, OSError) as error:
             messagebox.showerror("결과 저장", str(error), parent=self.root)
             return
-        try:
-            count = self.store.remember(self.photo_id, self.labels)
-        except sqlite3.Error as error:
-            self.status.set(f"이미지 저장 완료 · {path.name} · 얼굴 DB 갱신 실패")
-            messagebox.showerror("얼굴 DB", f"이미지는 저장됐습니다. 얼굴 DB는 갱신하지 못했습니다.\n{error}",
-                                 parent=self.root)
+
+        self.last_saved, self.last_folder = path, path.parent
+        if write_db:
+            requested = {label.face_box for label in self.labels if label.registration_requested}
+            try:
+                count = self.store.remember(self.photo_id, self.labels)
+            except sqlite3.Error as error:
+                self.mark_saved()
+                self.status.set(f"DB 갱신 실패  ·  {path}")
+                messagebox.showerror(
+                    "이미지 저장 완료", f"{path}\n얼굴 DB는 갱신하지 못했습니다.\n{error}", parent=self.root
+                )
+                return
+            self.history.clear_remember(requested)
+            detail = f"새 얼굴 예시 {count}개"
+            if count:
+                try:
+                    self.people = self.store.people()
+                except sqlite3.Error:
+                    pass
+        else:
+            detail = "얼굴 DB에 등록하지 않음"
+        self.mark_saved()
+        self.refresh_list()
+        self.status.set(f"{detail}  ·  {path}")
+
+    def open_saved_folder(self):
+        if self.last_saved is None:
+            messagebox.showinfo("저장 폴더", "이번에 저장한 파일이 아직 없습니다.", parent=self.root)
             return
-        self.dirty = False
-        self.last_folder = path.parent
-        self.status.set(f"저장 완료  ·  {path.name}  ·  로컬 얼굴 예시 {count}개 반영")
+        try:
+            if os.name == "nt":
+                os.startfile(local_path(self.last_saved.parent))
+        except (OSError, ValueError) as error:
+            messagebox.showerror("저장 폴더", str(error), parent=self.root)
+
+    def sample_deleted(self, key):
+        affected = {label.face_box for label in self.labels if label.face_box
+                    and Store.source_key(self.photo_id, label) == key}
+        if not affected:
+            # A face removed by undo may only exist in a history snapshot.
+            affected = {label.face_box for state in (*self.history.past, *self.history.future)
+                        for label in state.labels if label.face_box
+                        and Store.source_key(self.photo_id, label) == key}
+        for label in self.labels:
+            if label.face_box in affected:
+                label.remember = False
+        self.history.clear_remember(affected)
+        self.refresh_list()
+        self.changed()
 
     def manage_people(self):
         if self.loading:
+            return
+        try:
+            records = self.store.people()
+        except sqlite3.Error as error:
+            messagebox.showerror("인물 관리", str(error), parent=self.root)
             return
         dialog = tk.Toplevel(self.root)
         dialog.title("등록 인물 관리")
@@ -710,51 +944,87 @@ class Editor:
         body.columnconfigure((0, 1), weight=1)
         body.rowconfigure(1, weight=1)
         lists = []
-        for column, title in enumerate(("등록 인물", "학습 예시 · 추가한 시각")):
+        for column, title in enumerate(("등록 인물", "얼굴 예시 · 추가한 시각")):
             ttk.Label(body, text=title).grid(row=0, column=column, sticky="w")
             widget = tk.Listbox(body, bg=PANEL, fg=TEXT, selectbackground=MINT, selectforeground=BG,
                                 exportselection=False, highlightthickness=0)
             widget.grid(row=1, column=column, sticky="nsew", padx=3)
             lists.append(widget)
         people_list, samples_list = lists
-        people, samples = [], []
+        people, samples = records, []
 
         def show_people():
-            people[:] = self.store.people()
             people_list.delete(0, "end")
             samples_list.delete(0, "end")
-            for person_id, name in people:
-                people_list.insert("end", f"{name}  ·  #{person_id}")
+            for person_id, name, note in people:
+                people_list.insert("end", f"{name}  ·  {note or f'#{person_id}'}")
 
         def show_samples(_event=None):
             samples_list.delete(0, "end")
             if people_list.curselection():
                 person_id = people[people_list.curselection()[0]][0]
-                samples[:] = self.store.samples(person_id)
+                try:
+                    samples[:] = self.store.samples(person_id)
+                except sqlite3.Error as error:
+                    messagebox.showerror("얼굴 예시", str(error), parent=dialog)
+                    return
                 for sample_id, added_at in samples:
                     samples_list.insert("end", f"#{sample_id}   {added_at}")
 
+        def update_people():
+            people[:] = self.store.people()
+            self.people = people.copy() if self.use_db else []
+            show_people()
+            self.refresh_list()
+            self.changed()
+
         def delete_person():
-            if people_list.curselection():
-                person_id, name = people[people_list.curselection()[0]]
-                if messagebox.askyesno("등록 삭제", f"{name} 님과 해당 얼굴 예시를 삭제할까요?", parent=dialog):
+            if not people_list.curselection():
+                return
+            person_id, name, _ = people[people_list.curselection()[0]]
+            if messagebox.askyesno("등록 삭제", f"{name} 님과 해당 얼굴 예시를 삭제할까요?", parent=dialog):
+                try:
                     self.store.remove_person(person_id)
-                    for label in self.labels:
-                        if label.person_id == person_id:
-                            label.person_id, label.name = None, ""
-                    self.refresh_list()
-                    self.changed()
-                    show_people()
+                    stages = [self.labels, *(state.labels for state in (*self.history.past, *self.history.future))]
+                    for labels in stages:
+                        for label in labels:
+                            if label.person_id == person_id:
+                                label.person_id, label.remember = None, False
+                                if not label.confirmed:
+                                    label.name = ""
+                    update_people()
+                except sqlite3.Error as error:
+                    messagebox.showerror("등록 삭제", str(error), parent=dialog)
 
         def delete_sample():
             if samples_list.curselection() and messagebox.askyesno(
                 "예시 삭제", "선택한 얼굴 예시를 삭제할까요?", parent=dialog
             ):
-                self.store.remove_sample(samples[samples_list.curselection()[0]][0])
-                show_samples()
+                try:
+                    key = self.store.remove_sample(samples[samples_list.curselection()[0]][0])
+                    if key is not None:
+                        self.sample_deleted(key)
+                    show_samples()
+                except sqlite3.Error as error:
+                    messagebox.showerror("예시 삭제", str(error), parent=dialog)
 
-        ttk.Button(body, text="선택 인물 삭제", command=delete_person).grid(row=2, column=0, sticky="w", pady=5)
-        ttk.Button(body, text="선택 예시 삭제", command=delete_sample).grid(row=2, column=1, sticky="w", pady=5)
+        def edit_note():
+            if people_list.curselection():
+                person_id, name, note = people[people_list.curselection()[0]]
+                updated = simpledialog.askstring("구분 메모", f"{name} 님의 구분 메모",
+                                                 initialvalue=note, parent=dialog)
+                if updated is not None:
+                    try:
+                        self.store.set_note(person_id, updated.strip()[:80])
+                        update_people()
+                    except sqlite3.Error as error:
+                        messagebox.showerror("구분 메모", str(error), parent=dialog)
+
+        actions = ttk.Frame(body)
+        actions.grid(row=2, columnspan=2, sticky="ew", pady=5)
+        ttk.Button(actions, text="구분 메모", command=edit_note).pack(side="left")
+        ttk.Button(actions, text="선택 인물 삭제", command=delete_person).pack(side="left", padx=4)
+        ttk.Button(actions, text="선택 예시 삭제", command=delete_sample).pack(side="right")
         people_list.bind("<<ListboxSelect>>", show_samples)
         show_people()
         dialog.bind("<Escape>", lambda _: dialog.destroy())

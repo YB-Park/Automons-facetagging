@@ -15,44 +15,73 @@ from automons.store import Store
 
 
 class StoreTests(unittest.TestCase):
-    def test_only_retained_eligible_samples_are_stored_and_retries_are_idempotent(self):
+    def test_only_requested_confirmed_eligible_samples_are_stored(self):
         with tempfile.TemporaryDirectory() as temporary:
             store = Store(Path(temporary) / "profile.sqlite3")
-            known = Label((60, 60), (30, 30, 90, 90), "김하나", embedding=b"a", trainable=True)
-            unnamed = Label((100, 100), (50, 50, 150, 150), embedding=b"b", trainable=True)
-            weak = Label((70, 80), (50, 50, 90, 110), "이둘", embedding=b"c")
-            manual = Label((200, 200), name="박셋")
+            self.addCleanup(store.db.close)
+            known = eligible("김하나")
+            unreviewed = eligible("자동 제안", box=(100, 100, 170, 170))
+            unreviewed.confirmed = False
+            display_only = eligible("표시만", box=(180, 100, 230, 170))
+            display_only.remember = False
+            excluded = eligible("제외", box=(235, 100, 280, 170))
+            excluded.excluded = True
+            weak = eligible("품질 미달", box=(290, 100, 330, 170))
+            weak.trainable = False
+            manual = Label((200, 200), name="수동", confirmed=True, remember=True)
+            labels = [known, unreviewed, display_only, excluded, weak, manual]
             self.assertEqual(store.people(), [])
-            self.assertEqual(store.remember("photo", [known, unnamed, weak, manual]), 1)
-            saved = store.references()
-            self.assertEqual(len(saved), 1)
-            reopened = Label(known.anchor, known.face_box, "김하나", embedding=b"a", trainable=True)
-            store.remember("photo", [reopened])
+            self.assertEqual(store.count_new("photo", labels), 1)
+            self.assertEqual(store.remember("photo", labels), 1)
+            saved = [(known.person_id, "김하나", b"a")]
             self.assertEqual(store.references(), saved)
-            self.assertEqual(reopened.person_id, known.person_id)
-            store.remember("new photo", [known])
-            self.assertEqual(len(store.references()), 2)
-            new_identity = Label(known.anchor, known.face_box, "정넷", embedding=b"a", trainable=True)
-            store.remember("photo", [new_identity])
-            self.assertNotEqual(new_identity.person_id, known.person_id)
-            store.remove_person(known.person_id)
-            self.assertEqual(store.references(), [(new_identity.person_id, "정넷", b"a")])
-            store.db.close()
+            known.remember = True
+            self.assertEqual(store.count_new("photo", [known]), 0)
+            self.assertEqual(store.remember("photo", [known]), 0)
+            self.assertEqual(store.references(), saved)
+            known.name, known.remember = "이 사진의 별칭", True
+            store.remember("other", [known])
+            self.assertEqual(store.people(), [(known.person_id, "김하나", "")])
 
-    def test_two_people_can_share_a_name(self):
+    def test_explicit_new_person_with_same_face_and_name_uses_new_id(self):
         with tempfile.TemporaryDirectory() as temporary:
             store = Store(Path(temporary) / "profile.sqlite3")
-            a = Label((50, 50), (0, 0, 80, 80), "동명이인", embedding=b"a", trainable=True)
-            b = Label((200, 200), (160, 160, 240, 240), "동명이인", embedding=b"b", trainable=True)
-            store.remember("photo", [a, b])
-            self.assertNotEqual(a.person_id, b.person_id)
-            store.db.close()
+            self.addCleanup(store.db.close)
+            known = eligible("동명이인")
+            self.assertEqual(store.remember("photo", [known]), 1)
+            same = eligible("동명이인")
+            same.note = "사진팀"
+            self.assertEqual(store.remember("photo", [same]), 1)
+            self.assertNotEqual(known.person_id, same.person_id)
+            self.assertEqual(store.people(), [(known.person_id, "동명이인", ""),
+                                              (same.person_id, "동명이인", "사진팀")])
+            self.assertEqual(store.references(), [(same.person_id, "동명이인", b"a")])
+
+    def test_open_existing_db_adds_note_without_losing_profiles(self):
+        import sqlite3
+
+        with tempfile.TemporaryDirectory() as temporary:
+            path = Path(temporary) / "profile.sqlite3"
+            with sqlite3.connect(path) as old:
+                old.execute("CREATE TABLE person (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL)")
+                old.execute("INSERT INTO person(name) VALUES ('기존 인물')")
+            old.close()
+            store = Store(path)
+            self.addCleanup(store.db.close)
+            self.assertEqual(store.people(), [(1, "기존 인물", "")])
+            store.set_note(1, "운영팀")
+            self.assertEqual(store.people(), [(1, "기존 인물", "운영팀")])
+
+
+def eligible(name, box=(30, 30, 90, 90)):
+    return Label((60, 60), box, name, embedding=b"a", trainable=True,
+                 confirmed=True, remember=True, new_person_name=name)
 
 
 class PhotoTests(unittest.TestCase):
     def test_exports_respect_line_choice_stamp_and_unknowns(self):
         photo = Image.new("RGBA", (420, 300), "#546869")
-        named = Label((200, 90), (170, 50, 230, 110), "김하나", position=(300, 150))
+        named = Label((200, 90), (170, 50, 230, 110), "김하나", position=(300, 150), confirmed=True)
         unnamed = Label((90, 90), (75, 65, 105, 115), position=(10, 10))
         stamp = Stamp(datetime(2026, 12, 24, 14, 35))
         with tempfile.TemporaryDirectory() as temporary:
@@ -60,9 +89,11 @@ class PhotoTests(unittest.TestCase):
             source = target / "원본.png"
             photo.save(source)
             original = source.read_bytes()
+            unreviewed = Label((75, 120), name="자동 제안", position=(10, 40))
+            excluded = Label((80, 180), name="제외", position=(20, 90), confirmed=True, excluded=True)
             for name, lines, watermark, labels in (
                 ("clean", False, None, [named]),
-                ("unknown", False, None, [named, unnamed]),
+                ("unknown", False, None, [named, unnamed, unreviewed, excluded]),
                 ("marked", True, stamp, [named, unnamed]),
             ):
                 export_photo(target / f"{name}.png", photo, labels, 24, "#ffffff", watermark, lines)

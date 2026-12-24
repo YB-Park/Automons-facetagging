@@ -97,13 +97,13 @@ def label_rect(label, image_size, default_size):
     return rectangle(position, dimensions)
 
 
-def place_label(label, labels, image_size, size, stamp):
+def place_label(label, labels, image_size, size, stamp, *, placed=None):
     _, (width, height) = label_metrics(label, image_size, size)
     ax, ay = label.anchor
     left, top, right, bottom = label.face_box or (ax, ay, ax, ay)
     gap = max(5, size // 3)
     candidates = []
-    for steps in (0, 1, 2):
+    for steps in range(5):
         extra = steps * (height + gap)
         for horizontal in (0, -width // 2, width // 2):
             candidates.extend([
@@ -112,8 +112,8 @@ def place_label(label, labels, image_size, size, stamp):
             ])
         candidates.extend([(right + gap + extra, ay - height / 2),
                            (left - width - gap - extra, ay - height / 2)])
-    occupied = [label_rect(other, image_size, size) for other in labels
-                if other is not label and other.position is not None]
+    occupied = [label_rect(other, image_size, size) for other in (labels if placed is None else placed)
+                if other is not label and not other.excluded and other.position is not None]
     faces = [other.face_box for other in labels if other.face_box]
     watermark = stamp_rect(stamp, image_size)
     if watermark:
@@ -124,12 +124,48 @@ def place_label(label, labels, image_size, size, stamp):
         overlap = sum(intersection(box, other) for other in occupied)
         covered = sum(intersection(box, face) for face in faces)
         distance = math.hypot(point[0] + width / 2 - ax, point[1] + height / 2 - ay)
-        return (overlap, covered, distance)
+        return (covered, overlap, distance)
 
     label.position = min(
         (clamp_position(point, (width, height), image_size) for point in candidates), key=cost
     )
 
+
+
+def reflow_labels(labels, image_size, size, stamp):
+    visible = [label for label in labels if label.name and not label.excluded]
+    placed = [label for label in visible if label.pinned]
+    for label in visible:
+        if not label.pinned:
+            place_label(label, labels, image_size, size, stamp, placed=placed)
+            placed.append(label)
+
+
+def layout_conflicts(labels, image_size, size, stamp, *, output_only=False):
+    names = [(label, label_rect(label, image_size, size)) for label in labels
+             if label.printable or (not output_only and label.name and not label.excluded)]
+    faces = [label.face_box for label in labels if label.face_box]
+    conflicts = []
+    for index, (_, rect) in enumerate(names):
+        conflicts.extend(overlap_region(rect, other) for _, other in names[index + 1:]
+                         if intersection(rect, other))
+        conflicts.extend(overlap_region(rect, face) for face in faces if intersection(rect, face))
+    watermark = stamp_rect(stamp, image_size)
+    if watermark:
+        rect = watermark[0]
+        conflicts.extend(overlap_region(rect, area)
+                         for area in (*faces, *(area for _, area in names)) if intersection(rect, area))
+    return conflicts
+
+
+def overlap_region(a, b):
+    return min(a[0], b[0]), min(a[1], b[1]), max(a[2], b[2]), max(a[3], b[3])
+
+
+def chip_fill(color):
+    red, green, blue = (int(color[i:i + 2], 16) for i in (1, 3, 5))
+    luminance = 0.2126 * red + 0.7152 * green + 0.0722 * blue
+    return (246, 249, 252, 220) if luminance < 110 else (15, 24, 30, 200)
 
 def draw_overlays(base, labels, image_size, size, color, stamp=None, *,
                   lines=False, editing=False, active=None, scale=1, offset=(0, 0)):
@@ -160,21 +196,20 @@ def draw_overlays(base, labels, image_size, size, color, stamp=None, *,
         tx, ty, _, _ = current_font.getbbox(content)
         if chip:
             draw.rounded_rectangle((x0, y0, x1, y1), radius=max(1, padding),
-                                   fill=(246, 249, 252, 188) if fill == PALETTE["검정"]
-                                   else (15, 24, 30, 169))
+                                   fill=chip_fill(fill))
         draw.text((x0 + padding - tx, y0 + padding - ty), content, font=current_font, fill=fill,
                   stroke_width=0 if chip else max(1, round(font_size / 18)),
                   stroke_fill=(12, 18, 22, 210))
 
     visible = [(label, label_rect(label, image_size, size))
-               for label in labels if editing or label.name]
+               for label in labels if not label.excluded and (editing or label.printable)]
     if lines:
         for label, rect in visible:
             x0, y0, x1, y1 = rect
             ax, ay = label.anchor
             edge = (max(x0, min(ax, x1)), max(y0, min(ay, y1)))
             dashed(point(ax, ay), point(*edge))
-    if editing and active and active.face_box:
+    if editing and active and active.face_box and not active.excluded:
         draw.rectangle(box(active.face_box), outline=(45, 232, 198, 205), width=stroke_width + 1)
     for label, rect in visible:
         font_size, _ = label_metrics(label, image_size, size)
